@@ -15,6 +15,11 @@ press Install. Written in Rust, MIT OR Apache-2.0.
 | ![A fresh PC: all three ticked](docs/store/setup-fresh.png) | ![Installing: download, check, unpack, register](docs/store/setup-installing.png) |
 | ![SteamVR running: registration waits until it's closed](docs/store/setup-steamvr-running.png) | ![Remove: settings kept unless you tick it](docs/store/setup-remove.png) |
 
+## Why RSVR Setup
+
+Installing three VR apps by hand means three downloads, three folders, running each once with SteamVR and remembering where they went. RSVR Setup does it in one go: tick the apps, press Install, no administrator needed, and they start with SteamVR from then on.
+
+
 ## What it does
 
 - Lists the three apps with the installed and the latest version. Tick
