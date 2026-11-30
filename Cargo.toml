@@ -38,3 +38,10 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# wgpu-hal 0.19.5 with smaller D3D12 memory blocks (vendor/wgpu-hal,
+# MIT OR Apache-2.0, one line changed in src/dx12/suballocation.rs): the
+# default reserved ~320 MB of VRAM per device. wgpu 22+ exposes this as
+# MemoryHints; drop the patch when upgrading.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
