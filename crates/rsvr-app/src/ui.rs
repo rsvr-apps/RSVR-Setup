@@ -161,10 +161,13 @@ impl Page {
                         for i in shown {
                             self.card(ui, i, &s.rows[i], s, &mut out);
                         }
-                        theme::note(
-                            ui,
-                            "Installs for this user only, no administrator needed. The apps update themselves afterwards.",
-                        );
+                        // Install advice only belongs on the main screen.
+                        if self.mode == Mode::Main {
+                            theme::note(
+                                ui,
+                                "Installs for this user only, no administrator needed. The apps update themselves afterwards.",
+                            );
+                        }
                     });
             });
         out
@@ -398,6 +401,10 @@ impl Page {
     }
 
     fn chip(&self, ui: &mut egui::Ui, row: &Row) {
+        // The Remove screen isn't about updates.
+        if self.mode != Mode::Main {
+            return;
+        }
         let f = &row.found;
         let (text, color) = if f.installed && row.update_available() {
             ("Update available", ACCENT)

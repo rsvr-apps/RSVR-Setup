@@ -1,10 +1,19 @@
+<p align="center"><img src="docs/brand/rsvr-setup-logo-1024.png" width="96" alt=""></p>
+
 # RSVR Setup
+
+**[Download the latest RSVR Setup](https://github.com/rsvr-apps/RSVR-Setup/releases)**, run it, tick the apps, press Install.
 
 One small installer for the three [rsvr-apps](https://github.com/rsvr-apps):
 **RSOverlay**, **RSPlayspace** and **RSFaceTracking**. Tick what you want,
 press Install. Written in Rust, MIT OR Apache-2.0.
 
 ![RSVR Setup: three apps, one update waiting](docs/store/setup-main.png)
+
+| | |
+|---|---|
+| ![A fresh PC: all three ticked](docs/store/setup-fresh.png) | ![Installing: download, check, unpack, register](docs/store/setup-installing.png) |
+| ![SteamVR running: registration waits until it's closed](docs/store/setup-steamvr-running.png) | ![Remove: settings kept unless you tick it](docs/store/setup-remove.png) |
 
 ## What it does
 
