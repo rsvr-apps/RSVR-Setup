@@ -1,0 +1,85 @@
+name: Release
+
+# Push a version tag to build and publish a release:
+#   git tag v0.1.0         && git push origin v0.1.0          -> stable release
+#   git tag v0.1.0-beta.1  && git push origin v0.1.0-beta.1   -> pre-release (testers)
+# The tag must match the workspace version in Cargo.toml (without the
+# pre-release suffix, e.g. v0.1.0-beta.1 needs version = "0.1.0").
+# See docs/RELEASING.md. Repository: rsvr-apps/RSVR-Setup.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  github:
+    name: GitHub release (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check tag matches Cargo version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          core="${tag%%-*}"
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          if [ "$core" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match Cargo.toml version $version"
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build
+        shell: bash
+        # The full tag and commit are stamped into the exe: shown in the
+        # window footer, `--version` and the log, and what the update check
+        # compares against.
+        run: |
+          export RSVR_VERSION="${GITHUB_REF_NAME#v}"
+          export RSVR_COMMIT="${GITHUB_SHA::7}"
+          cargo build --release --locked -p rsvr-app
+
+      - name: Package
+        shell: bash
+        run: |
+          name="RSVR-Setup-${GITHUB_REF_NAME}-windows-x64"
+          mkdir -p dist
+          # The setup exe + checksum: what people download and what the
+          # in-app update check fetches.
+          cp target/release/rsvr-setup.exe "dist/$name.exe"
+          (cd dist && sha256sum "$name.exe" > "$name.exe.sha256")
+          echo "EXE=dist/$name.exe" >> "$GITHUB_ENV"
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          # Hand-written notes in docs/releases/<tag>.md (write them before
+          # tagging); GitHub's generated list only as a fallback.
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then
+            notes_arg=(--notes-file "$notes")
+          else
+            notes_arg=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$EXE" "$EXE.sha256" \
+            --title "RSVR Setup $GITHUB_REF_NAME" "${notes_arg[@]}" $pre
