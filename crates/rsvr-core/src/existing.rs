@@ -48,10 +48,12 @@ pub fn find(
         }
     };
     for p in running {
-        let is_app = p.file_name().is_some_and(|n| match os {
-            Os::Windows => n.to_string_lossy().eq_ignore_ascii_case(app.exe),
-            Os::Linux => n.to_string_lossy() == app.bin,
-        });
+        let path = p.to_string_lossy();
+        let name = file_name_on(os, &path);
+        let is_app = match os {
+            Os::Windows => name.eq_ignore_ascii_case(app.exe),
+            Os::Linux => name == app.bin,
+        };
         if is_app {
             add(p.clone(), Found::Running);
         }
@@ -62,6 +64,16 @@ pub fn find(
         }
     }
     out
+}
+
+/// The last part of `path` by `os`'s rules (`Path::file_name` follows the
+/// build's own OS, which on Linux doesn't split on `\`).
+fn file_name_on(os: Os, path: &str) -> &str {
+    let seps: &[char] = match os {
+        Os::Windows => &['\\', '/'],
+        Os::Linux => &['/'],
+    };
+    path.rsplit(seps).next().unwrap_or(path)
 }
 
 #[cfg(test)]
