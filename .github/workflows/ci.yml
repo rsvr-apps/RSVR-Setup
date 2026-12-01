@@ -34,6 +34,48 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  linux:
+    name: Build, test, clippy (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # winit loads X11 / Wayland / xkbcommon at run time (dlopen), so these
+      # -dev packages are belt and braces for the build. Nothing here needs
+      # a display or a GPU: the window itself isn't opened by the tests.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev             libxrandr-dev libxi-dev libxcb1-dev libvulkan1
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      # Everything runs against temp folders and fakes: nothing here
+      # touches the real ~/.local/share, ~/.config, Steam or SteamVR.
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  linux-arm64:
+    # The Steam Frame build: RSVR Setup itself runs on the headset.
+    name: Build, test (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev             libxrandr-dev libxi-dev libxcb1-dev libvulkan1
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Test
+        run: cargo test --workspace --locked
+
   deny:
     name: cargo-deny (licences, advisories, sources)
     runs-on: ubuntu-latest

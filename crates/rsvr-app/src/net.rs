@@ -1,11 +1,12 @@
-//! The only network code: anonymous HTTPS GETs to GitHub over WinHTTP
-//! (system proxy settings honoured), and SHA-256 over Windows' CNG.
-//! Nothing about the user or the PC is sent: a generic User-Agent and the
-//! request itself.
+//! The only network code: anonymous HTTPS GETs to GitHub, and SHA-256.
+//! Windows: WinHTTP (system proxy settings honoured) and CNG. Linux: ureq
+//! over rustls with the bundled Mozilla roots (nothing from the system TLS
+//! stack) and a pure-Rust SHA-256. Nothing about the user or the PC is
+//! sent: a generic User-Agent and the request itself.
 
 use anyhow::Result;
 
-/// Where bytes come from. The real one is [`WinHttp`]; tests pass a fake.
+/// Where bytes come from. The real one is [`Http`]; tests pass a fake.
 pub trait Net: Sync {
     /// GET `https://api.github.com<path>`.
     fn api(&self, path: &str, max: usize) -> Result<Vec<u8>>;
@@ -19,9 +20,9 @@ pub trait Net: Sync {
     ) -> Result<Vec<u8>>;
 }
 
-pub struct WinHttp;
+pub struct Http;
 
-impl Net for WinHttp {
+impl Net for Http {
     fn api(&self, path: &str, max: usize) -> Result<Vec<u8>> {
         http_get("api.github.com", path, max, &mut |_, _| {})
     }
@@ -41,6 +42,7 @@ impl Net for WinHttp {
 }
 
 /// SHA-256 of `data` (CNG one-shot hash, Windows 10+).
+#[cfg(windows)]
 pub fn sha256(data: &[u8]) -> Result<[u8; 32]> {
     use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
     let mut out = [0u8; 32];
@@ -50,8 +52,65 @@ pub fn sha256(data: &[u8]) -> Result<[u8; 32]> {
     Ok(out)
 }
 
+/// SHA-256 of `data`.
+#[cfg(not(windows))]
+pub fn sha256(data: &[u8]) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    Ok(Sha256::digest(data).into())
+}
+
+/// Linux: ureq over rustls with the bundled Mozilla roots. HTTPS only,
+/// redirects followed (to GitHub's download CDN), 5 s to connect, 15 s
+/// without data, 5 minutes in all.
+#[cfg(not(windows))]
+fn http_get(
+    host: &str,
+    path: &str,
+    max: usize,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>> {
+    use std::io::Read;
+    use std::time::Duration;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .user_agent("RSVR-Setup")
+        .https_only(true)
+        .max_redirects(5)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_per_read(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(300)))
+        .build()
+        .into();
+    let mut resp = agent
+        .get(format!("https://{host}{path}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+        .map_err(|e| anyhow::anyhow!("{host}: {e}"))?;
+    anyhow::ensure!(
+        resp.status().as_u16() == 200,
+        "{host} answered HTTP {}",
+        resp.status().as_u16()
+    );
+    let total = resp.body().content_length();
+    let mut reader = resp.body_mut().as_reader();
+    let mut body = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    progress(0, total);
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&buf[..n]);
+        anyhow::ensure!(body.len() <= max, "response too large");
+        progress(body.len() as u64, total);
+    }
+    Ok(body)
+}
+
 /// HTTPS GET `host` + `path` (redirects followed, e.g. to GitHub's
 /// download CDN), up to `max` bytes, reporting progress.
+#[cfg(windows)]
 fn http_get(
     host: &str,
     path: &str,
@@ -185,15 +244,16 @@ mod tests {
     #[test]
     #[ignore]
     fn live_release_list_reaches_github() {
-        let body = WinHttp
-            .api(&rsvr_core::release::api_path("RSOverlay"), 2 << 20)
+        let body = Http
+            .api(&rsvr_core::release::api_path("RSPlayspace"), 2 << 20)
             .unwrap();
         let r = rsvr_core::release::newest_from_json(
-            "RSOverlay",
+            "RSPlayspace",
             &String::from_utf8(body).unwrap(),
             true,
+            rsvr_core::apps::Platform::current(),
         );
-        println!("newest RSOverlay: {r:?}");
+        println!("newest RSPlayspace: {r:?}");
         assert!(r.is_some());
     }
 }

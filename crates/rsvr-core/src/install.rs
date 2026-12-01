@@ -1,10 +1,11 @@
 //! Installing and removing one app's files: the plan (what goes where),
 //! unpacking a release, swapping files in with a way back, and the
-//! SteamVR files. Start menu shortcuts and the Apps & features entry are
-//! the Windows part and live in the app crate; everything here works on
-//! plain folders, so the tests use temp ones.
+//! SteamVR files. Start menu shortcuts and the Apps & features entry (and
+//! on Linux the desktop entry) are the system part and live in the app
+//! crate; everything here works on plain folders, so the tests use temp
+//! ones.
 
-use crate::apps::App;
+use crate::apps::{App, Os, Platform};
 use crate::steamvr::{self, manifest_json, SteamVrConfig};
 use anyhow::{bail, Context, Result};
 use std::io::Read;
@@ -14,20 +15,51 @@ use std::path::{Component, Path, PathBuf};
 /// temp ones.
 #[derive(Clone, Debug)]
 pub struct Paths {
-    /// `%LOCALAPPDATA%\Programs\rsvr-apps`
+    /// What this is for: decides the file names and the SteamVR keys.
+    pub platform: Platform,
+    /// Windows: `%LOCALAPPDATA%\Programs\rsvr-apps`.
+    /// Linux: `~/.local/share/rsvr-apps`.
     pub programs_root: PathBuf,
-    /// `%APPDATA%`
+    /// Where the apps keep their settings (`<appdata>/<App>`):
+    /// Windows `%APPDATA%`, Linux `~/.config`.
     pub appdata: PathBuf,
-    /// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\rsvr-apps`
-    pub start_menu: PathBuf,
-    /// Steam's `config` folder, if Steam / SteamVR was found.
+    /// Where the launcher entries go. Windows:
+    /// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\rsvr-apps`.
+    /// Linux: `~/.local/share/applications`.
+    pub shortcut_dir: PathBuf,
+    /// Steam's / SteamVR's `config` folder, if found.
     pub steam_config: Option<PathBuf>,
 }
 
 impl Paths {
-    /// The setup exe, copied here for Apps & features' Uninstall.
+    /// Everything inside `root`, for `--sandbox` runs: nothing outside it
+    /// is touched.
+    pub fn sandbox(root: &Path, platform: Platform) -> Paths {
+        match platform.os {
+            Os::Windows => Paths {
+                platform,
+                programs_root: root.join("Local").join("Programs").join("rsvr-apps"),
+                appdata: root.join("Roaming"),
+                shortcut_dir: root.join("StartMenu").join("rsvr-apps"),
+                steam_config: Some(root.join("Steam").join("config")),
+            },
+            Os::Linux => Paths {
+                platform,
+                programs_root: root.join("share").join("rsvr-apps"),
+                appdata: root.join("config"),
+                shortcut_dir: root.join("share").join("applications"),
+                steam_config: Some(root.join("Steam").join("config")),
+            },
+        }
+    }
+
+    /// The setup program, copied here for Apps & features' Uninstall (and
+    /// to run `--uninstall` from on Linux).
     pub fn setup_exe(&self) -> PathBuf {
-        self.programs_root.join("rsvr-setup.exe")
+        self.programs_root.join(match self.platform.os {
+            Os::Windows => "rsvr-setup.exe",
+            Os::Linux => "rsvr-setup",
+        })
     }
 
     pub fn app_dir(&self, app: &App) -> PathBuf {
@@ -35,7 +67,7 @@ impl Paths {
     }
 
     pub fn app_exe(&self, app: &App) -> PathBuf {
-        app.exe_path(&self.programs_root)
+        app.exe_path(&self.programs_root, self.platform.os)
     }
 
     /// The `.vrmanifest` the app itself writes in the same place.
@@ -43,8 +75,14 @@ impl Paths {
         app.steamvr_dir(&self.appdata).join(app.manifest_file)
     }
 
+    /// The Start menu shortcut (Windows) / the desktop entry (Linux).
     pub fn shortcut(&self, app: &App) -> PathBuf {
-        self.start_menu.join(format!("{}.lnk", app.name))
+        match self.platform.os {
+            Os::Windows => self.shortcut_dir.join(format!("{}.lnk", app.name)),
+            Os::Linux => self
+                .shortcut_dir
+                .join(format!("rsvr-apps-{}.desktop", app.bin)),
+        }
     }
 
     fn staging(&self, app: &App) -> PathBuf {
@@ -52,9 +90,10 @@ impl Paths {
     }
 
     fn steamvr(&self) -> Option<SteamVrConfig> {
-        self.steam_config
-            .as_ref()
-            .map(|d| SteamVrConfig { dir: d.clone() })
+        self.steam_config.as_ref().map(|d| SteamVrConfig {
+            dir: d.clone(),
+            os: self.platform.os,
+        })
     }
 
     /// `"<setup>" --uninstall <App>`: Apps & features' Uninstall button.
@@ -98,6 +137,8 @@ pub fn ensure_not_in_use(app: &App, exe: &Path) -> Result<()> {
 #[derive(Clone, Copy)]
 pub enum Payload<'a> {
     Zip(&'a [u8]),
+    /// A Linux `.tar.gz`.
+    Tar(&'a [u8]),
     Exe(&'a [u8]),
 }
 
@@ -172,12 +213,134 @@ pub fn extract_zip(app: &App, bytes: &[u8], staging: &Path) -> Result<Vec<PathBu
     Ok(written)
 }
 
-/// A bare exe as the whole package.
-pub fn stage_exe(app: &App, bytes: &[u8], staging: &Path) -> Result<Vec<PathBuf>> {
+/// Unpack a Linux release tarball into `staging` (made empty first): the
+/// files in its single top folder (`RSPlayspace-v1-linux-x64/...`) or at
+/// its root. Only plain files are unpacked (a link or device in there is
+/// an error), names that would leave the folder are an error, and the
+/// program is made executable. The app's program must be in there.
+/// Returns the relative file names.
+pub fn extract_tar_gz(app: &App, bytes: &[u8], staging: &Path) -> Result<Vec<PathBuf>> {
     let _ = std::fs::remove_dir_all(staging);
     std::fs::create_dir_all(staging)?;
-    std::fs::write(staging.join(app.exe), bytes)?;
-    Ok(vec![PathBuf::from(app.exe)])
+    let open = || tar::Archive::new(flate2::read::GzDecoder::new(std::io::Cursor::new(bytes)));
+    let program = Path::new(app.program(Os::Linux));
+
+    // Every entry's safe, relative name (None: a folder, nothing to write).
+    let mut names: Vec<(PathBuf, bool)> = Vec::new();
+    for entry in open().entries().context("not a tar.gz file")? {
+        let entry = entry.context("the tar.gz is damaged")?;
+        let kind = entry.header().entry_type();
+        let is_dir = kind.is_dir();
+        if !is_dir && !kind.is_file() {
+            bail!("unsupported entry in the tar.gz: {:?}", entry.path());
+        }
+        let path = entry.path().context("unreadable name in the tar.gz")?;
+        let mut name = PathBuf::new();
+        for c in path.components() {
+            match c {
+                Component::Normal(p) => name.push(p),
+                Component::CurDir => {}
+                _ => bail!("unsafe name in the tar.gz: {}", path.display()),
+            }
+        }
+        names.push((name, is_dir));
+    }
+    // One shared top folder is stripped.
+    let first_of = |p: &PathBuf| p.components().next().map(|c| c.as_os_str().to_os_string());
+    let top = names.first().and_then(|(n, _)| first_of(n));
+    let strip = top.is_some()
+        && names.iter().all(|(n, _)| first_of(n) == top)
+        && names.iter().any(|(n, _)| n.components().count() > 1);
+
+    let mut written = Vec::new();
+    let mut total = 0u64;
+    for (entry, (name, is_dir)) in open().entries()?.zip(names) {
+        let mut entry = entry?;
+        if is_dir {
+            continue;
+        }
+        let rel: PathBuf = if strip {
+            name.components().skip(1).collect()
+        } else {
+            name
+        };
+        if rel.as_os_str().is_empty() {
+            bail!("unsafe name in the tar.gz");
+        }
+        let size = entry.size();
+        if size > MAX_FILE {
+            bail!("{} is too large", rel.display());
+        }
+        total += size;
+        if total > MAX_TOTAL {
+            bail!("the tar.gz unpacks to too much");
+        }
+        let target = staging.join(&rel);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut out = std::fs::File::create(&target)?;
+        // Limit what is actually produced, not what the header claims.
+        let n = std::io::copy(&mut (&mut entry).take(MAX_FILE + 1), &mut out)?;
+        if n > MAX_FILE {
+            bail!("{} is too large", rel.display());
+        }
+        drop(out);
+        let executable = rel == program || entry.header().mode().unwrap_or(0) & 0o111 != 0;
+        set_executable(&target, executable)?;
+        written.push(rel);
+    }
+    if !written.iter().any(|p| p == program) {
+        bail!("the tar.gz has no {}", program.display());
+    }
+    Ok(written)
+}
+
+/// Unix permissions of an unpacked file: 755 for programs and libraries
+/// that were executable in the archive, 644 for the rest. A no-op where
+/// there are no such bits.
+#[cfg(unix)]
+fn set_executable(path: &Path, executable: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if executable { 0o755 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .with_context(|| format!("setting permissions on {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path, _executable: bool) -> Result<()> {
+    Ok(())
+}
+
+/// A bare program as the whole package.
+pub fn stage_exe(app: &App, bytes: &[u8], staging: &Path, os: Os) -> Result<Vec<PathBuf>> {
+    let _ = std::fs::remove_dir_all(staging);
+    std::fs::create_dir_all(staging)?;
+    let name = app.program(os);
+    std::fs::write(staging.join(name), bytes)?;
+    set_executable(&staging.join(name), true)?;
+    Ok(vec![PathBuf::from(name)])
+}
+
+/// The `.desktop` file for the app on Linux: starts the program, with the
+/// icon next to it. Quoting follows the Desktop Entry spec (`Exec` takes
+/// the path as one quoted argument).
+pub fn desktop_entry(app: &App, exe: &Path, icon: Option<&Path>) -> String {
+    let quoted = exe
+        .to_string_lossy()
+        .replace('\\', "\\\\\\\\")
+        .replace('"', "\\\"")
+        .replace('`', "\\`")
+        .replace('$', "\\$")
+        .replace('%', "%%");
+    let mut out = format!(
+        "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec=\"{quoted}\"\nTerminal=false\nCategories=Utility;\n",
+        app.name, app.tagline
+    );
+    if let Some(icon) = icon {
+        out.push_str(&format!("Icon={}\n", icon.to_string_lossy()));
+    }
+    out
 }
 
 const OLD: &str = "rsvr-old";
@@ -262,6 +425,7 @@ pub enum SteamVrPlan {
 #[derive(Clone, Debug)]
 pub struct InstallPlan {
     pub app: App,
+    pub platform: Platform,
     pub dir: PathBuf,
     pub exe: PathBuf,
     /// The `.vrmanifest` written and (when possible) registered.
@@ -274,6 +438,7 @@ pub struct InstallPlan {
 pub fn install_plan(app: &App, paths: &Paths, steamvr_running: bool) -> InstallPlan {
     InstallPlan {
         app: *app,
+        platform: paths.platform,
         dir: paths.app_dir(app),
         exe: paths.app_exe(app),
         manifest: paths.manifest(app),
@@ -307,7 +472,7 @@ pub struct InstallReport {
 }
 
 /// Write the app's `.vrmanifest` (and `icon.png`, which the manifest's
-/// `image_path` points at) in `%APPDATA%\<App>\steamvr`, where the app
+/// `image_path` points at) in `<appdata>/<App>/steamvr`, where the app
 /// writes the same files itself, and register it with SteamVR as `plan`
 /// says.
 pub fn register(plan: &InstallPlan, icon: &[u8]) -> Result<SteamVrOutcome> {
@@ -322,6 +487,7 @@ pub fn register(plan: &InstallPlan, icon: &[u8]) -> Result<SteamVrOutcome> {
     }
     let text = manifest_json(
         &plan.app,
+        plan.platform,
         &plan.exe,
         &dir,
         dir.join("actions.json").is_file(),
@@ -333,6 +499,7 @@ pub fn register(plan: &InstallPlan, icon: &[u8]) -> Result<SteamVrOutcome> {
         SteamVrPlan::Register(config) => {
             match (SteamVrConfig {
                 dir: config.clone(),
+                os: plan.platform.os,
             })
             .register(&plan.app, &plan.manifest)
             {
@@ -357,9 +524,14 @@ pub fn install(
     let staging = paths.staging(&plan.app);
     let files = match payload {
         Payload::Zip(b) => extract_zip(&plan.app, b, &staging)?,
+        Payload::Tar(b) => extract_tar_gz(&plan.app, b, &staging)?,
         Payload::Exe(b) => {
-            anyhow::ensure!(b.starts_with(b"MZ"), "download isn't a Windows program");
-            stage_exe(&plan.app, b, &staging)?
+            anyhow::ensure!(
+                plan.platform.is_program(b),
+                "download isn't {}",
+                plan.platform.program_kind()
+            );
+            stage_exe(&plan.app, b, &staging, plan.platform.os)?
         }
     };
     let committed = commit_staged(&plan.app, &staging, &files, &plan.dir);
@@ -409,6 +581,7 @@ pub struct UninstallPlan {
     /// SteamVR's `config` folder to take the app out of, if it's listed
     /// there.
     pub steamvr: Option<PathBuf>,
+    pub os: Os,
     /// `%APPDATA%\<App>`, removed only on request.
     pub settings: PathBuf,
     pub remove_settings: bool,
@@ -421,9 +594,9 @@ pub fn uninstall_plan(
     remove_settings: bool,
 ) -> Result<UninstallPlan, Blocked> {
     let manifest = paths.manifest(app);
-    let steamvr = paths
-        .steamvr()
-        .filter(|c| c.is_registered(&manifest) || steamvr::vrappconfig_path(&c.dir, app).is_file());
+    let steamvr = paths.steamvr().filter(|c| {
+        c.lists_app(app, &manifest) || steamvr::vrappconfig_path(&c.dir, app).is_file()
+    });
     if steamvr.is_some() && steamvr_running {
         return Err(Blocked::SteamVrRunning);
     }
@@ -434,6 +607,7 @@ pub fn uninstall_plan(
         manifest,
         shortcut: paths.shortcut(app),
         steamvr: steamvr.map(|c| c.dir),
+        os: paths.platform.os,
         settings: app.settings_dir(&paths.appdata),
         remove_settings,
     })
@@ -453,6 +627,7 @@ pub fn uninstall(plan: &UninstallPlan) -> Result<UninstallReport> {
     if let Some(config) = &plan.steamvr {
         report.steamvr_cleaned = (SteamVrConfig {
             dir: config.clone(),
+            os: plan.os,
         })
         .unregister(&plan.app, &plan.manifest)?;
     }
@@ -477,9 +652,10 @@ mod tests {
 
     fn paths(root: &Path) -> Paths {
         Paths {
+            platform: Platform::WINDOWS_X64,
             programs_root: root.join("Programs").join("rsvr-apps"),
             appdata: root.join("Roaming"),
-            start_menu: root.join("StartMenu").join("rsvr-apps"),
+            shortcut_dir: root.join("StartMenu").join("rsvr-apps"),
             steam_config: Some(root.join("Steam").join("config")),
         }
     }
@@ -606,7 +782,7 @@ mod tests {
                 .join("steamvr")
                 .join("rsoverlay.vrmanifest")
         );
-        assert_eq!(plan.shortcut, p.start_menu.join("RSOverlay.lnk"));
+        assert_eq!(plan.shortcut, p.shortcut_dir.join("RSOverlay.lnk"));
         assert!(plan
             .uninstall_string
             .ends_with("rsvr-setup.exe\" --uninstall RSOverlay"));
@@ -657,6 +833,7 @@ mod tests {
         );
         let cfg = SteamVrConfig {
             dir: p.steam_config.clone().unwrap(),
+            os: Os::Windows,
         };
         assert!(cfg.is_registered(&plan.manifest));
         assert!(steamvr::vrappconfig_path(&cfg.dir, &PLAYSPACE).is_file());
@@ -837,7 +1014,10 @@ mod tests {
         assert!(!p.app_dir(&OVERLAY).exists());
         assert!(!p.manifest(&OVERLAY).exists());
         assert!(settings.join("config.toml").is_file(), "settings stay");
-        let c = SteamVrConfig { dir: cfg.clone() };
+        let c = SteamVrConfig {
+            dir: cfg.clone(),
+            os: Os::Windows,
+        };
         assert!(!c.is_registered(&p.manifest(&OVERLAY)));
         assert!(
             c.is_registered(&p.manifest(&PLAYSPACE)),
@@ -880,6 +1060,7 @@ mod tests {
         assert!(uninstall_plan(&OVERLAY, &q, true, false).is_ok());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_running_exe_blocks_install_and_removal_untouched() {
         let tmp = tempfile::tempdir().unwrap();
@@ -917,5 +1098,320 @@ mod tests {
         assert!(FACE_TRACKING.settings_dir(&p.appdata).exists());
         drop(_held);
         assert_eq!(std::fs::read(&plan.exe).unwrap(), exe_bytes("v1"));
+    }
+
+    // ── Linux ─────────────────────────────────────────────────────────
+
+    fn linux_paths(root: &Path, platform: Platform) -> Paths {
+        Paths::sandbox(root, platform)
+    }
+
+    fn elf(machine: u16, tag: &str) -> Vec<u8> {
+        let mut b = vec![0u8; 64];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2;
+        b[5] = 1;
+        b[18..20].copy_from_slice(&machine.to_le_bytes());
+        b.extend_from_slice(tag.as_bytes());
+        b
+    }
+
+    /// A tarball like RSPlayspace's: one folder with the program, the
+    /// README and licences (and a library next to the program).
+    fn tarball(top: Option<&str>, entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut b = tar::Builder::new(gz);
+        for (name, body, mode) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(*mode);
+            h.set_entry_type(tar::EntryType::Regular);
+            let path = match top {
+                Some(t) => format!("{t}/{name}"),
+                None => name.to_string(),
+            };
+            // Written raw: `set_path` refuses the unsafe names some tests use.
+            h.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+            h.set_cksum();
+            b.append(&h, *body).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn release_tar(app: &App, exe: &[u8]) -> Vec<u8> {
+        tarball(
+            Some(&format!("{}-v1.0.0-linux-arm64", app.name)),
+            &[
+                (app.bin, exe, 0o755),
+                ("README.md", b"readme", 0o644),
+                ("LICENSE-MIT", b"mit", 0o644),
+                ("libopenvr_api.so", b"so", 0o644),
+            ],
+        )
+    }
+
+    #[test]
+    fn linux_paths_follow_the_xdg_layout() {
+        let root = Path::new("/home/deck");
+        let p = Paths {
+            platform: Platform::LINUX_ARM64,
+            programs_root: root.join(".local/share/rsvr-apps"),
+            appdata: root.join(".config"),
+            shortcut_dir: root.join(".local/share/applications"),
+            steam_config: Some(root.join(".config/openvr/config")),
+        };
+        assert_eq!(
+            p.app_exe(&PLAYSPACE),
+            root.join(".local/share/rsvr-apps/RSPlayspace/rsplayspace")
+        );
+        assert_eq!(
+            p.manifest(&PLAYSPACE),
+            root.join(".config/RSPlayspace/steamvr/rsplayspace.vrmanifest")
+        );
+        assert_eq!(
+            p.shortcut(&FACE_TRACKING),
+            root.join(".local/share/applications/rsvr-apps-rsfacetracking.desktop")
+        );
+        assert_eq!(
+            p.setup_exe(),
+            root.join(".local/share/rsvr-apps/rsvr-setup")
+        );
+        assert_eq!(
+            PLAYSPACE.settings_dir(&p.appdata),
+            root.join(".config/RSPlayspace")
+        );
+        let plan = install_plan(&PLAYSPACE, &p, false);
+        assert_eq!(plan.platform, Platform::LINUX_ARM64);
+        assert_eq!(
+            plan.steamvr,
+            SteamVrPlan::Register(root.join(".config/openvr/config"))
+        );
+        assert_eq!(
+            install_plan(&PLAYSPACE, &p, true).steamvr,
+            SteamVrPlan::SteamVrRunning
+        );
+    }
+
+    #[test]
+    fn the_sandbox_keeps_everything_inside_its_folder() {
+        for platform in [Platform::WINDOWS_X64, Platform::LINUX_X64] {
+            let root = Path::new("/sandbox");
+            let p = Paths::sandbox(root, platform);
+            for dir in [
+                &p.programs_root,
+                &p.appdata,
+                &p.shortcut_dir,
+                p.steam_config.as_ref().unwrap(),
+            ] {
+                assert!(dir.starts_with(root), "{dir:?}");
+            }
+            assert!(p.shortcut(&PLAYSPACE).starts_with(root));
+        }
+    }
+
+    #[test]
+    fn a_tarball_unpacks_with_the_program_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = tmp.path().join("s");
+        let files =
+            extract_tar_gz(&PLAYSPACE, &release_tar(&PLAYSPACE, &elf(0xB7, "v1")), &s).unwrap();
+        let mut names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "LICENSE-MIT",
+                "README.md",
+                "libopenvr_api.so",
+                "rsplayspace"
+            ]
+        );
+        assert_eq!(
+            std::fs::read(s.join("rsplayspace")).unwrap(),
+            elf(0xB7, "v1")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |n: &str| std::fs::metadata(s.join(n)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode("rsplayspace"), 0o755);
+            assert_eq!(mode("README.md"), 0o644);
+        }
+        // Without a top folder too.
+        let flat = tarball(
+            None,
+            &[("rsplayspace", b"x", 0o644), ("LICENSE-MIT", b"y", 0o644)],
+        );
+        assert!(extract_tar_gz(&PLAYSPACE, &flat, &s).is_ok());
+        assert!(s.join("rsplayspace").is_file());
+    }
+
+    #[test]
+    fn bad_tarballs_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = tmp.path().join("s");
+        let evil = tarball(
+            None,
+            &[("../evil", b"x", 0o644), ("rsplayspace", b"x", 0o755)],
+        );
+        assert!(extract_tar_gz(&PLAYSPACE, &evil, &s).is_err());
+        assert!(!tmp.path().join("evil").exists());
+        let evil = tarball(None, &[("/abs", b"x", 0o644), ("rsplayspace", b"x", 0o755)]);
+        assert!(extract_tar_gz(&PLAYSPACE, &evil, &s).is_err());
+        // No program, or another app's.
+        let none = tarball(None, &[("README.md", b"x", 0o644)]);
+        assert!(extract_tar_gz(&PLAYSPACE, &none, &s).is_err());
+        let other = tarball(None, &[("rsoverlay", b"x", 0o755)]);
+        assert!(extract_tar_gz(&PLAYSPACE, &other, &s).is_err());
+        // Not a tarball at all.
+        assert!(extract_tar_gz(&PLAYSPACE, b"MZ not gzip", &s).is_err());
+        // A link isn't unpacked.
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut b = tar::Builder::new(gz);
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_size(0);
+        b.append_link(&mut h, "rsplayspace", "/etc/passwd").unwrap();
+        let link = b.into_inner().unwrap().finish().unwrap();
+        assert!(extract_tar_gz(&PLAYSPACE, &link, &s).is_err());
+    }
+
+    #[test]
+    fn the_desktop_entry_quotes_the_path() {
+        let e = desktop_entry(
+            &PLAYSPACE,
+            Path::new("/home/deck/.local/share/rsvr-apps/RSPlayspace/rsplayspace"),
+            Some(Path::new(
+                "/home/deck/.local/share/rsvr-apps/RSPlayspace/icon.png",
+            )),
+        );
+        assert!(e.starts_with("[Desktop Entry]\nType=Application\nName=RSPlayspace\n"));
+        assert!(e.contains("Exec=\"/home/deck/.local/share/rsvr-apps/RSPlayspace/rsplayspace\"\n"));
+        assert!(e.contains("Icon=/home/deck/.local/share/rsvr-apps/RSPlayspace/icon.png\n"));
+        assert!(e.contains("Comment=Move, turn and level your SteamVR playspace\n"));
+        assert!(e.ends_with('\n'));
+        // Awkward characters: space is fine inside the quotes, the rest is escaped.
+        let e = desktop_entry(&PLAYSPACE, Path::new("/a b/\"x\"/$y/`z`/100%/b\\s"), None);
+        assert!(
+            e.contains("Exec=\"/a b/\\\"x\\\"/\\$y/\\`z\\`/100%%/b\\\\\\\\s\"\n"),
+            "{e}"
+        );
+        assert!(!e.contains("Icon="));
+    }
+
+    /// Installs `app` for `platform` into a sandbox and returns the plan.
+    fn install_linux(root: &Path, platform: Platform, app: &App, tar: &[u8]) -> InstallPlan {
+        let p = linux_paths(root, platform);
+        let plan = install_plan(app, &p, false);
+        install(&plan, &p, Payload::Tar(tar), b"PNG").unwrap();
+        plan
+    }
+
+    #[test]
+    fn a_linux_install_writes_the_manifest_under_the_cpus_key() {
+        for (platform, machine, key) in [
+            (Platform::LINUX_ARM64, 0xB7, "binary_path_linux_arm"),
+            (Platform::LINUX_X64, 0x3E, "binary_path_linux"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let tar = release_tar(&PLAYSPACE, &elf(machine, "v1"));
+            let plan = install_linux(tmp.path(), platform, &PLAYSPACE, &tar);
+            assert!(plan.exe.is_file());
+            assert!(
+                plan.dir.join("libopenvr_api.so").is_file(),
+                "libraries kept"
+            );
+            assert_eq!(plan.exe.file_name().unwrap(), "rsplayspace");
+            let text = std::fs::read_to_string(&plan.manifest).unwrap();
+            let m: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let a = &m["applications"][0];
+            assert_eq!(a[key], plan.exe.to_string_lossy().as_ref());
+            assert!(a.get("binary_path_windows").is_none());
+            assert_eq!(steamvr::manifest_binary(&text), Some(plan.exe.clone()));
+            assert!(plan.manifest.with_file_name("icon.png").is_file());
+            // Registered in the sandbox's config, with auto-launch.
+            let cfg = SteamVrConfig {
+                dir: tmp.path().join("Steam/config"),
+                os: Os::Linux,
+            };
+            assert!(cfg.is_registered(&plan.manifest));
+            assert!(steamvr::vrappconfig_path(&cfg.dir, &PLAYSPACE).is_file());
+        }
+    }
+
+    #[test]
+    fn a_linux_bare_program_must_be_for_this_cpu() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = linux_paths(tmp.path(), Platform::LINUX_ARM64);
+        let plan = install_plan(&PLAYSPACE, &p, false);
+        // The x86-64 build, a Windows exe and a web page are all refused.
+        for bad in [elf(0x3E, "x"), b"MZ-windows".to_vec(), b"<html>".to_vec()] {
+            let e = install(&plan, &p, Payload::Exe(&bad), b"").unwrap_err();
+            assert!(format!("{e:#}").contains("Linux program"), "{e:#}");
+        }
+        assert!(!plan.exe.exists());
+        install(&plan, &p, Payload::Exe(&elf(0xB7, "ok")), b"").unwrap();
+        assert_eq!(std::fs::read(&plan.exe).unwrap(), elf(0xB7, "ok"));
+    }
+
+    #[test]
+    fn installing_again_replaces_a_stale_registration_of_the_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = linux_paths(tmp.path(), Platform::LINUX_ARM64);
+        // An earlier registration of the same app key from another place.
+        let stale = tmp.path().join("old/steamvr/rsplayspace.vrmanifest");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(
+            &stale,
+            steamvr::manifest_json(
+                &PLAYSPACE,
+                Platform::LINUX_ARM64,
+                Path::new("/old/rsplayspace"),
+                Path::new("/old"),
+                false,
+            ),
+        )
+        .unwrap();
+        let cfg = SteamVrConfig {
+            dir: p.steam_config.clone().unwrap(),
+            os: Os::Linux,
+        };
+        std::fs::create_dir_all(&cfg.dir).unwrap();
+        let other = "/keep/other.vrmanifest";
+        std::fs::write(
+            cfg.appconfig_path(),
+            serde_json::json!({"manifest_paths": [other, stale.to_string_lossy()]}).to_string(),
+        )
+        .unwrap();
+
+        let plan = install_plan(&PLAYSPACE, &p, false);
+        let tar = release_tar(&PLAYSPACE, &elf(0xB7, "v1"));
+        let r = install(&plan, &p, Payload::Tar(&tar), b"PNG").unwrap();
+        let SteamVrOutcome::Registered(reg) = r.steamvr else {
+            panic!("{:?}", r.steamvr);
+        };
+        assert_eq!(reg.stale_removed, 1);
+        let text = std::fs::read_to_string(cfg.appconfig_path()).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let list: Vec<&str> = doc["manifest_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(list, [other, plan.manifest.to_str().unwrap()]);
+
+        // An update changes nothing in SteamVR's files.
+        let r = install(&plan, &p, Payload::Tar(&tar), b"PNG").unwrap();
+        assert_eq!(r.steamvr, SteamVrOutcome::AlreadyRegistered);
+        assert_eq!(std::fs::read_to_string(cfg.appconfig_path()).unwrap(), text);
+
+        // Removing takes ours out and keeps the other app.
+        let up = uninstall_plan(&PLAYSPACE, &p, false, false).unwrap();
+        uninstall(&up).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cfg.appconfig_path()).unwrap()).unwrap();
+        assert_eq!(doc["manifest_paths"], serde_json::json!([other]));
+        assert!(!plan.dir.exists());
     }
 }

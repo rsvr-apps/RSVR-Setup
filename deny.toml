@@ -10,9 +10,11 @@ version = 2
 yanked = "deny"
 ignore = [
     # webbrowser < 1.0: BROWSER env-var argument injection in its Unix
-    # backend only. RSVR Setup is Windows-only, and egui-winit 0.26 pins
-    # ^0.8. Drop this when egui is upgraded.
-    { id = "RUSTSEC-2026-0257", reason = "Unix-only code path; RSVR Setup ships on Windows; pinned by egui-winit 0.26" },
+    # backend only, pulled in by egui-winit 0.26 (^0.8). Not reachable on
+    # Linux either: RSVR Setup never uses egui's hyperlinks, it opens its
+    # few links itself (xdg-open / ShellExecute, only github.com/rsvr-apps
+    # pages). Drop this when egui is upgraded.
+    { id = "RUSTSEC-2026-0257", reason = "Unix-only code path, never called: links are opened by RSVR Setup itself; pinned by egui-winit 0.26" },
 ]
 
 [licenses]
@@ -32,6 +34,8 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
     "BSL-1.0",
+    # webpki-roots: the Mozilla CA list the Linux build trusts (data licence).
+    "CDLA-Permissive-2.0",
 ]
 exceptions = [
     # egui's bundled fonts: Ubuntu-Light (Ubuntu Font Licence) and

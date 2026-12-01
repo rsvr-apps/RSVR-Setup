@@ -39,6 +39,8 @@ fn work_area<T>(target: &EventLoopWindowTarget<T>) -> Option<(f64, f64, f64, f64
         .primary_monitor()
         .or_else(|| target.available_monitors().next())?;
     let scale = m.scale_factor();
+    // Windows knows the taskbar; elsewhere the monitor minus a margin.
+    #[cfg(windows)]
     {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -249,7 +251,7 @@ fn perform(model: &Model, a: Action) {
         Action::Remove(apps, settings) => model.remove(apps, settings),
         Action::Register(app) => model.register(app),
         Action::Refresh { include_test } => model.refresh(include_test),
-        Action::OpenUrl(u) if is_ours(&u) => crate::win::open_url(&u),
+        Action::OpenUrl(u) if is_ours(&u) => crate::platform::open_url(&u),
         Action::OpenUrl(u) => warn!("not opening {u}"),
         Action::SelfUpdate => model.self_update(),
     }

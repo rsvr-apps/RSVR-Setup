@@ -74,6 +74,50 @@ Command line: `rsvr-setup --install all [--stable]`, `--uninstall <App>
 that folder, with a fake Steam and a separate registry key),
 `--screenshot <folder>`, `--version`.
 
+## Linux and Steam Frame
+
+RSVR Setup also runs on Linux: x86-64 desktop PCs and the Steam Frame
+(aarch64, SteamOS, SteamVR running on the headset). Download
+`RSVR-Setup-<tag>-linux-x64` or `-linux-arm64` from the
+[releases](https://github.com/rsvr-apps/RSVR-Setup/releases) (or the
+`.tar.gz`), `chmod +x` it and run it.
+
+- **Window or command line.** With a display (desktop, or Desktop Mode /
+  gamescope on the Frame) `./rsvr-setup` opens the same window as on
+  Windows. Without one (an SSH session; Konsole works too) use the command
+  line: `./rsvr-setup --install all`, `--uninstall <App> --quiet
+  [--remove-settings]`, `--version`; `--sandbox <folder>` does it all inside
+  a folder for trying things out.
+- **Which apps.** Only the apps that have a build for your CPU are offered,
+  and the newest release that carries one. RSPlayspace: PC and Steam Frame.
+  RSFaceTracking: PC only (VRChat doesn't run on the headset, so it isn't
+  offered on the Frame). RSOverlay: Windows only for now.
+- **Where things go** (`$XDG_DATA_HOME` / `$XDG_CONFIG_HOME` honoured):
+  - programs: `~/.local/share/rsvr-apps/<App>/` (the whole release tarball,
+    so libraries shipped next to the program stay), plus a copy of RSVR
+    Setup as `~/.local/share/rsvr-apps/rsvr-setup`;
+  - a desktop entry `~/.local/share/applications/rsvr-apps-<app>.desktop`
+    (harmless on the Frame);
+  - settings stay with the app in `~/.config/<App>/`, and so does its
+    SteamVR manifest (`steamvr/<app>.vrmanifest`, with `binary_path_linux`,
+    or `binary_path_linux_arm` on the Frame, the key SteamVR on ARM reads);
+    the log is `~/.config/RSVR-Setup/rsvr-setup.log`.
+- **SteamVR registration.** SteamVR's config folder is found through
+  `~/.config/openvr/openvrpaths.vrpath` (the first folder under `"config"`
+  that exists: `~/.config/openvr/config` on the Frame, Steam's `config` on a
+  PC). The manifest goes into its `appconfig.json` (`manifest_paths`) and
+  auto-launch into `vrappconfig/<app key>.vrappconfig`, as on Windows, and
+  only while SteamVR isn't running (no `vrserver` process). SteamVR keeps
+  registrations in memory and writes `appconfig.json` from there, so an app
+  listed from a second manifest path leaves a stale entry that breaks its
+  icon, bindings and auto-launch: installing, updating or registering takes
+  out any other `manifest_paths` entry for the same app key, so the app is
+  never listed twice. Removing an app does the same.
+- **Remove** deletes the program folder, the desktop entry and the SteamVR
+  entries, and keeps `~/.config/<App>` unless you ask for it to go too.
+- Downloads use HTTPS (rustls, bundled Mozilla roots) and are checked against
+  their SHA-256 file like on Windows; the same owner allow-list applies.
+
 ## Privacy: exactly what goes online
 
 Anonymous HTTPS GETs to GitHub with a generic User-Agent (`RSVR-Setup`) and
@@ -82,19 +126,20 @@ nothing about you or your PC:
 1. `api.github.com/repos/rsvr-apps/<App>/releases` for each app, and for
    `RSVR-Setup` itself: when the window opens and when you flip *Include
    test builds*.
-2. On Install / Update: the app's `.zip.sha256` and `.zip` from
+2. On Install / Update: the app's `.zip.sha256` and `.zip` (Linux:
+   `.tar.gz.sha256` and `.tar.gz`) from
    `github.com/rsvr-apps/<App>/releases/download/...` (GitHub redirects to
    its download CDN).
 
 Pages and downloads from any other owner or repository are refused, every
 download is checked against its SHA-256 file before anything is unpacked, and
-zip entries that would leave the install folder are rejected. A log stays on
-your PC in `%APPDATA%\RSVR-Setup\rsvr-setup.log`.
+zip / tar entries that would leave the install folder are rejected. A log
+stays on your PC in `%APPDATA%\RSVR-Setup\rsvr-setup.log`.
 
 ## Build
 
 ```sh
-cargo build --release -p rsvr-app        # target\release\rsvr-setup.exe
+cargo build --release -p rsvr-app        # target\release\rsvr-setup.exe  (Linux: target/release/rsvr-setup)
 cargo test --workspace
 ```
 
@@ -103,6 +148,8 @@ See [docs/TESTING.md](docs/TESTING.md) and [docs/RELEASING.md](docs/RELEASING.md
 ## Credits
 
 Inter (OFL), Tabler Icons (MIT), egui, wgpu, winit. The zip reader is the
-[`zip`](https://crates.io/crates/zip) crate (MIT).
+[`zip`](https://crates.io/crates/zip) crate (MIT), the tarball reader
+[`tar`](https://crates.io/crates/tar) (MIT OR Apache-2.0); Linux downloads go
+through [`ureq`](https://crates.io/crates/ureq) and rustls.
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

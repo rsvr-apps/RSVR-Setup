@@ -1,5 +1,5 @@
-//! wgpu on Direct3D 12: the desktop window's surface, and an offscreen
-//! panel for `--screenshot`.
+//! wgpu on Direct3D 12 (Windows) or Vulkan / OpenGL (Linux): the desktop
+//! window's surface, and an offscreen panel for `--screenshot`.
 
 use anyhow::{Context, Result};
 
@@ -30,7 +30,9 @@ impl Gpu {
             backends: if cfg!(windows) {
                 wgpu::Backends::DX12
             } else {
-                wgpu::Backends::PRIMARY
+                // Vulkan (the Steam Frame, desktop drivers), OpenGL where
+                // there's no Vulkan driver.
+                wgpu::Backends::VULKAN | wgpu::Backends::GL
             },
             flags: wgpu::InstanceFlags::empty().with_env(),
             dx12_shader_compiler: wgpu::Dx12Compiler::Fxc,

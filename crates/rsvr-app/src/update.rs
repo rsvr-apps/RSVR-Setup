@@ -5,9 +5,11 @@
 
 use crate::net::{sha256, Net};
 use anyhow::{ensure, Context, Result};
+use rsvr_core::apps::Platform;
 use rsvr_core::release::{self, Package, Release};
 use rsvr_core::version::Version;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// This program's repository.
 pub const REPO: &str = "RSVR-Setup";
@@ -43,7 +45,12 @@ pub fn check(net: &dyn Net, current: &str, include_test: bool) -> Option<Release
         return None;
     }
     let body = net.api(&release::api_path(REPO), 2 << 20).ok()?;
-    let r = release::newest_from_json(REPO, &String::from_utf8(body).ok()?, include_test)?;
+    let r = release::newest_program_from_json(
+        REPO,
+        &String::from_utf8(body).ok()?,
+        include_test,
+        Platform::current(),
+    )?;
     (r.version > Version::parse(current)?).then_some(r)
 }
 
@@ -67,20 +74,55 @@ pub fn apply(net: &dyn Net, r: &Release, progress: &mut dyn FnMut(Option<f32>)) 
         sha256(&bytes)? == want,
         "the download is damaged (checksum doesn't match)"
     );
+    let platform = Platform::current();
     ensure!(
-        bytes.starts_with(b"MZ"),
-        "the download isn't a Windows program"
+        platform.is_program(&bytes),
+        "the download isn't {}",
+        platform.program_kind()
     );
-    swap_in(&std::env::current_exe()?, &bytes)
+    swap_in(&exe_path()?, &bytes)
 }
 
-/// Put `bytes` where `exe` is: the current file is renamed aside (Windows
-/// allows renaming a running exe) and put back on any failure.
+/// Where this program's file is, as it was when it started. (On Linux
+/// `current_exe` follows the file when it's renamed aside, so after an
+/// update it would name the old copy.)
+pub fn exe_path() -> Result<PathBuf> {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(p) = EXE.get() {
+        return Ok(p.clone());
+    }
+    let p = std::env::current_exe()?;
+    Ok(EXE.get_or_init(|| p).clone())
+}
+
+/// `rsvr-setup.exe` + "old" -> `rsvr-setup.old.exe` (Windows),
+/// `rsvr-setup` -> `rsvr-setup.old` (Linux).
+fn sibling(exe: &Path, tag: &str) -> PathBuf {
+    match exe.extension() {
+        Some(ext) => exe.with_extension(format!("{tag}.{}", ext.to_string_lossy())),
+        None => {
+            let mut s = exe.as_os_str().to_os_string();
+            s.push(".");
+            s.push(tag);
+            PathBuf::from(s)
+        }
+    }
+}
+
+/// Put `bytes` where `exe` is: the current file is renamed aside (both
+/// Windows and Linux allow renaming a running program) and put back on any
+/// failure.
 pub fn swap_in(exe: &Path, bytes: &[u8]) -> Result<()> {
-    let old = exe.with_extension("old.exe");
-    let tmp = exe.with_extension("new.exe");
+    let old = sibling(exe, "old");
+    let tmp = sibling(exe, "new");
     std::fs::write(&tmp, bytes)
         .map_err(|e| anyhow::anyhow!("can't write next to {}: {e}", exe.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| anyhow::anyhow!("can't make the new version executable: {e}"))?;
+    }
     let _ = std::fs::remove_file(&old);
     if let Err(e) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&tmp);
@@ -96,8 +138,8 @@ pub fn swap_in(exe: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Remove what the last update left behind (at start).
 pub fn cleanup() {
-    if let Ok(exe) = std::env::current_exe() {
-        for f in [exe.with_extension("old.exe"), exe.with_extension("new.exe")] {
+    if let Ok(exe) = exe_path() {
+        for f in [sibling(&exe, "old"), sibling(&exe, "new")] {
             let _ = std::fs::remove_file(f);
         }
     }
@@ -105,7 +147,7 @@ pub fn cleanup() {
 
 /// Start the new exe and let this one exit.
 pub fn restart() -> Result<()> {
-    std::process::Command::new(std::env::current_exe()?)
+    std::process::Command::new(exe_path()?)
         .args(std::env::args().skip(1))
         .spawn()?;
     Ok(())
@@ -129,6 +171,35 @@ mod tests {
         assert!(!exe.with_extension("new.exe").exists());
     }
 
+    #[test]
+    fn linux_names_have_no_extension_to_keep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("rsvr-setup");
+        std::fs::write(&exe, b"old").unwrap();
+        swap_in(&exe, b"new").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(tmp.path().join("rsvr-setup.old")).unwrap(),
+            b"old"
+        );
+        assert!(!tmp.path().join("rsvr-setup.new").exists());
+        assert_eq!(
+            sibling(Path::new("/a/rsvr-setup"), "new"),
+            Path::new("/a/rsvr-setup.new")
+        );
+        assert_eq!(
+            sibling(Path::new("C:/a/rsvr-setup.exe"), "old"),
+            Path::new("C:/a/rsvr-setup.old.exe")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "the new version can run");
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_locked_exe_is_left_untouched() {
         use std::os::windows::fs::OpenOptionsExt;

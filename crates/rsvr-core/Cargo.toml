@@ -12,6 +12,8 @@ serde_json.workspace = true
 zip.workspace = true
 # zip's deflate needs a backend chosen: pure Rust, no C.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Reads the Linux release tarballs (and writes them in the tests).
+tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

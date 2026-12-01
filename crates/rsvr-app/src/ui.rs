@@ -6,7 +6,7 @@ use crate::model::{Latest, Row, Shared, Status};
 use crate::ops::SteamVrState;
 use crate::theme::{self, icons, *};
 use egui::{Color32, RichText};
-use rsvr_core::apps::App;
+use rsvr_core::apps::{App, Os, Platform};
 
 /// What a click asks for; the caller does it.
 #[derive(Clone, Debug, PartialEq)]
@@ -285,7 +285,9 @@ impl Page {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     if self.mode == Mode::Main {
-                        let r = ui.add_enabled(!s.busy, egui::Checkbox::without_text(&mut self.sel[i]));
+                        // Nothing to tick for an app that isn't built for this system.
+                        let tickable = !s.busy && !matches!(row.latest, Latest::Unavailable(_));
+                        let r = ui.add_enabled(tickable, egui::Checkbox::without_text(&mut self.sel[i]));
                         track(ui, format!("sel_{}", app.name), r);
                         ui.add_space(4.0);
                     }
@@ -308,6 +310,7 @@ impl Page {
                                 Latest::Loading => ui.label(caption("Checking for the latest version...")),
                                 Latest::Ready(r) => ui.label(caption(&format!("Latest {}", r.version))),
                                 Latest::None => ui.label(caption("No download available")),
+                                Latest::Unavailable(note) => ui.label(caption(note)),
                                 Latest::Failed(e) => ui.label(
                                     RichText::new(format!("Couldn't check GitHub: {e}")).size(SIZE_CAPTION + 1.0).color(DANGER),
                                 ),
@@ -471,12 +474,16 @@ impl Page {
                 );
             });
             ui.add_space(2.0);
-            ui.label(caption(
-                "The program, its Start menu shortcut and its SteamVR entry go. It has to be closed first, and SteamVR too if it's listed there.",
-            ));
+            let (what, settings) = match Platform::current().os {
+                Os::Windows => ("Start menu shortcut", "%APPDATA%"),
+                Os::Linux => ("desktop entry", "~/.config"),
+            };
+            ui.label(caption(&format!(
+                "The program, its {what} and its SteamVR entry go. It has to be closed first, and SteamVR too if it's listed there.",
+            )));
             ui.checkbox(
                 &mut self.remove_settings,
-                RichText::new("Also remove its settings (%APPDATA%)")
+                RichText::new(format!("Also remove its settings ({settings})"))
                     .size(SIZE_BODY)
                     .color(FG_MUTED),
             );

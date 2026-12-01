@@ -1,41 +1,12 @@
 //! The Windows side: running processes, the Start menu shortcut, the
 //! Apps & features entry, finding Steam, opening links. Behind the
-//! [`System`] trait, so the install logic is tested against a fake and the
-//! tests never touch the real registry or Start menu.
+//! [`System`] trait (`sys.rs`), so the install logic is tested against a
+//! fake and the tests never touch the real registry or Start menu.
 
+use crate::sys::{collect_version, Procs, System, UninstallEntry};
 use anyhow::{Context, Result};
 use rsvr_core::apps::App;
 use std::path::{Path, PathBuf};
-
-/// What the Apps & features entry says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UninstallEntry {
-    pub display_version: String,
-    pub icon: PathBuf,
-    pub install_location: PathBuf,
-    pub uninstall_string: String,
-    pub url: String,
-}
-
-/// Running processes that matter: every exe name (is SteamVR up?) and the
-/// full paths of the apps' exes.
-#[derive(Clone, Debug, Default)]
-pub struct Procs {
-    pub names: Vec<String>,
-    pub app_paths: Vec<PathBuf>,
-}
-
-pub trait System: Sync {
-    fn processes(&self) -> Procs;
-    fn create_shortcut(&self, lnk: &Path, target: &Path, description: &str) -> Result<()>;
-    fn write_uninstall(&self, app: &App, e: &UninstallEntry) -> Result<()>;
-    fn remove_uninstall(&self, app: &App) -> Result<()>;
-    /// `DisplayVersion` we recorded at the last install.
-    fn recorded_version(&self, app: &App) -> Option<String>;
-    /// What `<exe> --version` prints (stdout + stderr), run with the given
-    /// `%APPDATA%`; `None` if it doesn't answer in a few seconds.
-    fn exe_version_text(&self, exe: &Path, appdata: &Path) -> Option<String>;
-}
 
 /// The key under HKCU that holds the Apps & features entries.
 pub const UNINSTALL_ROOT: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -55,7 +26,14 @@ impl System for RealSystem {
         processes()
     }
 
-    fn create_shortcut(&self, lnk: &Path, target: &Path, description: &str) -> Result<()> {
+    fn create_shortcut(
+        &self,
+        app: &App,
+        lnk: &Path,
+        target: &Path,
+        _icon: Option<&Path>,
+    ) -> Result<()> {
+        let description = app.tagline;
         use windows::core::HSTRING;
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER,
@@ -153,10 +131,9 @@ impl System for RealSystem {
     }
 
     fn exe_version_text(&self, exe: &Path, appdata: &Path) -> Option<String> {
-        use std::io::Read;
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
-        let mut child = Command::new(exe)
+        let child = Command::new(exe)
             .arg("--version")
             .env("APPDATA", appdata)
             .stdin(Stdio::null())
@@ -165,41 +142,7 @@ impl System for RealSystem {
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .spawn()
             .ok()?;
-        let mut readers = Vec::new();
-        if let Some(mut o) = child.stdout.take() {
-            readers.push(std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = (&mut o).take(64 * 1024).read_to_string(&mut s);
-                s
-            }));
-        }
-        if let Some(mut e) = child.stderr.take() {
-            readers.push(std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = (&mut e).take(64 * 1024).read_to_string(&mut s);
-                s
-            }));
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
-        let finished = loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break true,
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                _ => break false,
-            }
-        };
-        if !finished {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let text: String = readers
-            .into_iter()
-            .filter_map(|r| r.join().ok())
-            .collect::<Vec<_>>()
-            .join("\n");
-        finished.then_some(text)
+        collect_version(child)
     }
 }
 
@@ -300,6 +243,40 @@ fn image_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// The system side for a real run, or for `--sandbox` (its own registry
+/// key, so the real Apps & features list is never touched).
+pub fn system(sandbox: bool, _paths: &rsvr_core::install::Paths) -> RealSystem {
+    RealSystem {
+        registry_root: if sandbox {
+            SANDBOX_UNINSTALL_ROOT
+        } else {
+            UNINSTALL_ROOT
+        },
+    }
+}
+
+/// A command-line run prints to the console it was started from (this is
+/// a windowed program otherwise).
+pub fn attach_console() {
+    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    // SAFETY: a plain call; failing (no parent console) is fine.
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+/// A window needs no display check on Windows.
+pub fn has_display() -> bool {
+    true
+}
+
+/// Windows doesn't guard against a second RSVR Setup.
+pub struct SingleInstance;
+
+pub fn single_instance(_paths: &rsvr_core::install::Paths) -> Option<SingleInstance> {
+    Some(SingleInstance)
+}
+
 /// Where the real folders are.
 pub fn real_paths() -> Result<rsvr_core::install::Paths> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("no %LOCALAPPDATA%")?);
@@ -310,8 +287,9 @@ pub fn real_paths() -> Result<rsvr_core::install::Paths> {
         // Both only help if the folder is there (a stale registry entry).
         .filter(|c| c.is_dir() || c.parent().is_some_and(Path::is_dir));
     Ok(rsvr_core::install::Paths {
+        platform: rsvr_core::apps::Platform::WINDOWS_X64,
         programs_root: local.join("Programs").join("rsvr-apps"),
-        start_menu: appdata
+        shortcut_dir: appdata
             .join("Microsoft")
             .join("Windows")
             .join("Start Menu")

@@ -2,8 +2,8 @@
 //! copy, a build from source): found from what the app itself leaves
 //! behind, so they can be offered "leave it alone".
 
-use crate::apps::App;
-use crate::steamvr::{manifest_binary, same_path};
+use crate::apps::{App, Os};
+use crate::steamvr::{manifest_binary, same_path_on};
 use std::path::{Path, PathBuf};
 
 /// How an install elsewhere was noticed.
@@ -25,8 +25,10 @@ pub struct Existing {
 /// Installs of `app` other than `ours`. `manifest`: the text of the app's
 /// own `.vrmanifest` if there is one; `running`: full paths of running
 /// processes; `exists`: does a file exist (a manifest of a deleted copy
-/// is stale and ignored).
+/// is stale and ignored). `os` says which program name and path rules
+/// apply.
 pub fn find(
+    os: Os,
     app: &App,
     ours: &Path,
     manifest: Option<&str>,
@@ -37,14 +39,19 @@ pub fn find(
     let mut out: Vec<Existing> = Vec::new();
     let mut add = |exe: PathBuf, found: Found| {
         let s = exe.to_string_lossy();
-        if !same_path(&s, &ours_s) && !out.iter().any(|e| same_path(&e.exe.to_string_lossy(), &s)) {
+        if !same_path_on(os, &s, &ours_s)
+            && !out
+                .iter()
+                .any(|e| same_path_on(os, &e.exe.to_string_lossy(), &s))
+        {
             out.push(Existing { exe, found });
         }
     };
     for p in running {
-        let is_app = p
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(app.exe));
+        let is_app = p.file_name().is_some_and(|n| match os {
+            Os::Windows => n.to_string_lossy().eq_ignore_ascii_case(app.exe),
+            Os::Linux => n.to_string_lossy() == app.bin,
+        });
         if is_app {
             add(p.clone(), Found::Running);
         }
@@ -60,19 +67,26 @@ pub fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::{OVERLAY, PLAYSPACE};
+    use crate::apps::{Platform, OVERLAY, PLAYSPACE};
     use crate::steamvr::manifest_json;
 
     const OURS: &str = r"C:\Users\me\AppData\Local\Programs\rsvr-apps\RSOverlay\rsoverlay.exe";
 
     fn manifest_at(exe: &str) -> String {
-        manifest_json(&OVERLAY, Path::new(exe), Path::new(r"C:\a\steamvr"), false)
+        manifest_json(
+            &OVERLAY,
+            Platform::WINDOWS_X64,
+            Path::new(exe),
+            Path::new(r"C:\a\steamvr"),
+            false,
+        )
     }
 
     #[test]
     fn our_own_install_is_not_foreign() {
         let m = manifest_at(&OURS.to_lowercase().replace('\\', "/"));
         let r = find(
+            Os::Windows,
             &OVERLAY,
             Path::new(OURS),
             Some(&m),
@@ -85,7 +99,14 @@ mod tests {
     #[test]
     fn another_exe_in_the_manifest_is_found_if_it_still_exists() {
         let m = manifest_at(r"D:\tools\RSOverlay\rsoverlay.exe");
-        let r = find(&OVERLAY, Path::new(OURS), Some(&m), &[], &|_| true);
+        let r = find(
+            Os::Windows,
+            &OVERLAY,
+            Path::new(OURS),
+            Some(&m),
+            &[],
+            &|_| true,
+        );
         assert_eq!(
             r,
             vec![Existing {
@@ -93,9 +114,25 @@ mod tests {
                 found: Found::Manifest
             }]
         );
-        assert!(find(&OVERLAY, Path::new(OURS), Some(&m), &[], &|_| false).is_empty());
-        assert!(find(&OVERLAY, Path::new(OURS), None, &[], &|_| true).is_empty());
-        assert!(find(&OVERLAY, Path::new(OURS), Some("garbage"), &[], &|_| true).is_empty());
+        assert!(find(
+            Os::Windows,
+            &OVERLAY,
+            Path::new(OURS),
+            Some(&m),
+            &[],
+            &|_| false
+        )
+        .is_empty());
+        assert!(find(Os::Windows, &OVERLAY, Path::new(OURS), None, &[], &|_| true).is_empty());
+        assert!(find(
+            Os::Windows,
+            &OVERLAY,
+            Path::new(OURS),
+            Some("garbage"),
+            &[],
+            &|_| true
+        )
+        .is_empty());
     }
 
     #[test]
@@ -106,11 +143,19 @@ mod tests {
             PathBuf::from(r"C:\Windows\explorer.exe"),
             PathBuf::from(r"E:\x\rsplayspace.exe"),
         ];
-        let r = find(&OVERLAY, Path::new(OURS), Some(&m), &running, &|_| true);
+        let r = find(
+            Os::Windows,
+            &OVERLAY,
+            Path::new(OURS),
+            Some(&m),
+            &running,
+            &|_| true,
+        );
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].found, Found::Running);
         // The same exe name under another app is that app's business.
         let r = find(
+            Os::Windows,
             &PLAYSPACE,
             Path::new(r"C:\p\rsplayspace.exe"),
             None,
@@ -119,5 +164,47 @@ mod tests {
         );
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].exe, PathBuf::from(r"E:\x\rsplayspace.exe"));
+    }
+
+    #[test]
+    fn linux_copies_are_found_by_program_name_and_exact_path() {
+        let ours = "/home/deck/.local/share/rsvr-apps/RSPlayspace/rsplayspace";
+        let there = "/home/deck/Downloads/RSPlayspace/rsplayspace";
+        let m = manifest_json(
+            &PLAYSPACE,
+            Platform::LINUX_ARM64,
+            Path::new(there),
+            Path::new("/home/deck/.config/RSPlayspace/steamvr"),
+            false,
+        );
+        let r = find(
+            Os::Linux,
+            &PLAYSPACE,
+            Path::new(ours),
+            Some(&m),
+            &[
+                PathBuf::from(ours),
+                PathBuf::from("/usr/bin/bash"),
+                PathBuf::from("/opt/x/rsoverlay"),
+            ],
+            &|_| true,
+        );
+        assert_eq!(
+            r,
+            vec![Existing {
+                exe: PathBuf::from(there),
+                found: Found::Manifest
+            }]
+        );
+        // Linux names are case-sensitive: this isn't the app.
+        let r = find(
+            Os::Linux,
+            &PLAYSPACE,
+            Path::new(ours),
+            None,
+            &[PathBuf::from("/x/RSPlayspace")],
+            &|_| true,
+        );
+        assert!(r.is_empty());
     }
 }

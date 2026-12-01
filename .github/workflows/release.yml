@@ -83,3 +83,73 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" "$EXE" "$EXE.sha256" \
             --title "RSVR Setup $GITHUB_REF_NAME" "${notes_arg[@]}" $pre
+
+  linux:
+    # The Linux builds join the release the Windows job created (and so
+    # wait for it): a tarball for people, and the bare program the in-app
+    # update check downloads, each with a .sha256. x64 for desktop PCs,
+    # arm64 for the Steam Frame (RSVR Setup runs on the headset too).
+    name: Linux ${{ matrix.arch }} assets
+    needs: github
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            clippy: true
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            clippy: false
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # winit loads X11 / Wayland / xkbcommon at run time (dlopen), so these
+      # -dev packages are belt and braces for the build.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxcb1-dev libvulkan1
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        if: matrix.clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build
+        run: |
+          export RSVR_VERSION="${GITHUB_REF_NAME#v}"
+          export RSVR_COMMIT="${GITHUB_SHA::7}"
+          cargo build --release --locked -p rsvr-app
+
+      - name: Package
+        run: |
+          name="RSVR-Setup-${GITHUB_REF_NAME}-linux-${{ matrix.arch }}"
+          mkdir -p "stage/$name" dist
+          cp target/release/rsvr-setup README.md LICENSE-MIT LICENSE-APACHE "stage/$name/"
+          chmod +x "stage/$name/rsvr-setup"
+          tar -C stage -czf "dist/$name.tar.gz" "$name"
+          # The bare program: what the in-app update check downloads.
+          cp "stage/$name/rsvr-setup" "dist/$name"
+          cd dist
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          sha256sum "$name" > "$name.sha256"
+          file "$name"
+          ls -l
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="RSVR-Setup-${GITHUB_REF_NAME}-linux-${{ matrix.arch }}"
+          gh release upload "$GITHUB_REF_NAME" \
+            "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
+            "dist/$name" "dist/$name.sha256" --clobber

@@ -41,6 +41,17 @@ windows = { workspace = true, features = [
     "Win32_Security_Cryptography",
 ] }
 
+[target.'cfg(not(windows))'.dependencies]
+# Linux (desktop and Steam Frame): HTTPS to GitHub over rustls with the
+# bundled Mozilla roots (nothing from the system TLS stack) and a
+# pure-Rust SHA-256. Windows uses WinHTTP and CNG instead, and builds none
+# of this.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
+
 [dev-dependencies]
 tempfile = "3"
 zip.workspace = true
+# Build the Linux release tarballs the tests install.
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

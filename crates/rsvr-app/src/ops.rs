@@ -5,9 +5,9 @@
 //! against fakes and temp folders.
 
 use crate::net::{sha256, Net};
-use crate::win::{System, UninstallEntry};
+use crate::sys::{System, UninstallEntry};
 use anyhow::{bail, ensure, Context, Result};
-use rsvr_core::apps::App;
+use rsvr_core::apps::{App, Os, Platform};
 use rsvr_core::existing::{self, Existing};
 use rsvr_core::install::{self, Paths, Payload, SteamVrOutcome};
 use rsvr_core::release::{self, Package, Release};
@@ -26,8 +26,8 @@ pub struct Env {
     /// A `--sandbox` run: everything lives in a scratch folder, SteamVR's
     /// real state is not consulted.
     pub sandbox: bool,
-    /// The running setup exe, copied next to the apps for Apps & features'
-    /// Uninstall.
+    /// The running setup program, copied next to the apps for Apps &
+    /// features' Uninstall (and for `--uninstall` on Linux).
     pub setup_source: Option<PathBuf>,
 }
 
@@ -95,11 +95,22 @@ pub fn scan(ctx: &Ctx) -> Scan {
             let text = std::fs::read_to_string(&manifest).ok();
             // A manifest of ours doesn't make a foreign install; one the
             // app wrote for another exe does.
-            let existing = existing::find(app, &exe, text.as_deref(), &procs.app_paths, &|f| {
-                f.is_file()
-            });
+            let existing = existing::find(
+                p.platform.os,
+                app,
+                &exe,
+                text.as_deref(),
+                &procs.app_paths,
+                &|f| f.is_file(),
+            );
             let steamvr = match &p.steam_config {
-                Some(c) if (SteamVrConfig { dir: c.clone() }).is_registered(&manifest) => {
+                Some(c)
+                    if (SteamVrConfig {
+                        dir: c.clone(),
+                        os: p.platform.os,
+                    })
+                    .is_registered(&manifest) =>
+                {
                     SteamVrState::Registered
                 }
                 Some(_) => SteamVrState::NotRegistered,
@@ -134,13 +145,24 @@ fn installed_version(ctx: &Ctx, app: &App) -> Option<Version> {
         })
 }
 
-/// The newest release of `app` (test builds too if asked).
-pub fn fetch_latest(net: &dyn Net, app: &App, prereleases: bool) -> Result<Option<Release>> {
+/// The newest release of `app` that has a download for `platform` (test
+/// builds too if asked). `None`: nothing to offer, which includes an app
+/// that isn't built for this system at all (no request is made then).
+pub fn fetch_latest(
+    net: &dyn Net,
+    app: &App,
+    prereleases: bool,
+    platform: Platform,
+) -> Result<Option<Release>> {
+    if !app.supported_on(platform) {
+        return Ok(None);
+    }
     let body = net.api(&release::api_path(app.name), MAX_LIST)?;
     Ok(release::newest_from_json(
         app.name,
         &String::from_utf8(body)?,
         prereleases,
+        platform,
     ))
 }
 
@@ -157,6 +179,11 @@ pub struct Installed {
 pub fn install_app(ctx: &Ctx, app: &App, rel: &Release, progress: Progress) -> Result<Installed> {
     let p = &ctx.env.paths;
     progress("Checking", None);
+    ensure!(
+        app.supported_on(p.platform),
+        "{} isn't available for this system",
+        app.name
+    );
     let plan = install::install_plan(app, p, is_steamvr_running(ctx));
     install::ensure_not_in_use(app, &plan.exe)?;
 
@@ -182,14 +209,28 @@ pub fn install_app(ctx: &Ctx, app: &App, rel: &Release, progress: Progress) -> R
     progress("Installing", None);
     let payload = match &rel.package {
         Package::Zip { .. } => Payload::Zip(&bytes),
+        Package::Tar { .. } => Payload::Tar(&bytes),
         Package::Exe { .. } => Payload::Exe(&bytes),
     };
     let report = install::install(&plan, p, payload, icon_png(app))?;
 
-    progress("Adding the shortcut", None);
+    progress(
+        match p.platform.os {
+            Os::Windows => "Adding the shortcut",
+            Os::Linux => "Adding the desktop entry",
+        },
+        None,
+    );
+    // The desktop entry's icon sits next to the program.
+    let icon = (p.platform.os == Os::Linux)
+        .then(|| plan.dir.join("icon.png"))
+        .filter(|f| std::fs::write(f, icon_png(app)).is_ok());
     ctx.sys
-        .create_shortcut(&plan.shortcut, &plan.exe, app.tagline)
-        .context("Start menu shortcut")?;
+        .create_shortcut(app, &plan.shortcut, &plan.exe, icon.as_deref())
+        .context(match p.platform.os {
+            Os::Windows => "Start menu shortcut",
+            Os::Linux => "desktop entry",
+        })?;
     ctx.sys
         .write_uninstall(
             app,
@@ -203,7 +244,10 @@ pub fn install_app(ctx: &Ctx, app: &App, rel: &Release, progress: Progress) -> R
                     .to_string(),
             },
         )
-        .context("Apps & features entry")?;
+        .context(match p.platform.os {
+            Os::Windows => "Apps & features entry",
+            Os::Linux => "recording the version",
+        })?;
     ensure_setup_copy(ctx.env);
     Ok(Installed {
         tag: rel.tag.clone(),
@@ -252,8 +296,11 @@ pub fn remove_app(ctx: &Ctx, app: &App, remove_settings: bool) -> Result<install
     };
     let report = install::uninstall(&plan)?;
     let _ = std::fs::remove_file(&plan.shortcut);
-    // The Start menu folder goes with its last shortcut.
-    let _ = std::fs::remove_dir(&p.start_menu);
+    // The Start menu folder goes with its last shortcut. (On Linux the
+    // desktop entries share `~/.local/share/applications`: never removed.)
+    if p.platform.os == Os::Windows {
+        let _ = std::fs::remove_dir(&p.shortcut_dir);
+    }
     ctx.sys.remove_uninstall(app)?;
     Ok(report)
 }
@@ -261,7 +308,7 @@ pub fn remove_app(ctx: &Ctx, app: &App, remove_settings: bool) -> Result<install
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::win::Procs;
+    use crate::sys::Procs;
     use rsvr_core::apps::{FACE_TRACKING, OVERLAY, PLAYSPACE};
     use rsvr_core::steamvr;
     use std::collections::HashMap;
@@ -293,25 +340,57 @@ mod tests {
         d.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// A fake GitHub: a release list per repo and the files behind it.
+    /// A release tarball like the Linux ones: a folder with the program,
+    /// README and licence.
+    fn tar_for(app: &App, platform: Platform, exe: &[u8]) -> Vec<u8> {
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut b = tar::Builder::new(gz);
+        let top = format!("{}-{TAG}-{}", app.name, platform.tag());
+        for (n, body, mode) in [
+            (app.bin, exe, 0o755),
+            ("LICENSE-MIT", &b"mit"[..], 0o644),
+            ("README.md", b"r", 0o644),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(mode);
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_cksum();
+            b.append_data(&mut h, format!("{top}/{n}"), body).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// A fake GitHub: a release list per repo and the files behind it. An
+    /// app has assets only for the platforms it's built for.
     struct FakeNet {
+        platform: Platform,
         files: Mutex<HashMap<String, Vec<u8>>>,
         asked: Mutex<Vec<String>>,
     }
 
     impl FakeNet {
-        fn new(apps: &[(App, &[u8])]) -> FakeNet {
+        fn new(platform: Platform, apps: &[(App, &[u8])]) -> FakeNet {
             let mut files = HashMap::new();
             for (app, exe) in apps {
-                let zip = zip_for(app, exe);
-                let base = format!("https://github.com/rsvr-apps/{}/releases/download/{TAG}/{}-{TAG}-windows-x64.zip", app.name, app.name);
+                let (archive, ext) = match platform.os {
+                    Os::Windows => (zip_for(app, exe), "zip"),
+                    Os::Linux => (tar_for(app, platform, exe), "tar.gz"),
+                };
+                let base = format!(
+                    "https://github.com/rsvr-apps/{}/releases/download/{TAG}/{}-{TAG}-{}.{ext}",
+                    app.name,
+                    app.name,
+                    platform.tag()
+                );
                 files.insert(
                     format!("{base}.sha256"),
-                    format!("{}  x.zip\n", hex(sha256(&zip).unwrap())).into_bytes(),
+                    format!("{}  x.{ext}\n", hex(sha256(&archive).unwrap())).into_bytes(),
                 );
-                files.insert(base, zip);
+                files.insert(base, archive);
             }
             FakeNet {
+                platform,
                 files: Mutex::new(files),
                 asked: Mutex::new(Vec::new()),
             }
@@ -322,12 +401,26 @@ mod tests {
         fn api(&self, path: &str, _max: usize) -> Result<Vec<u8>> {
             self.asked.lock().unwrap().push(path.to_string());
             let name = path.split('/').nth(3).unwrap().to_string();
-            let base = format!("https://github.com/rsvr-apps/{name}/releases/download/{TAG}/{name}-{TAG}-windows-x64.zip");
+            let tag = self.platform.tag();
+            let ext = match self.platform.os {
+                Os::Windows => "zip",
+                Os::Linux => "tar.gz",
+            };
+            let base = format!("https://github.com/rsvr-apps/{name}/releases/download/{TAG}/{name}-{TAG}-{tag}.{ext}");
+            // Only what was put on the fake server is a release asset.
+            let has = self.files.lock().unwrap().contains_key(&base);
+            let assets = if has {
+                format!(
+                    r#"{{"name":"{name}-{TAG}-{tag}.{ext}","browser_download_url":"{base}"}},
+                          {{"name":"{name}-{TAG}-{tag}.{ext}.sha256","browser_download_url":"{base}.sha256"}}"#
+                )
+            } else {
+                String::new()
+            };
             Ok(format!(
                 r#"[{{"tag_name":"{TAG}","prerelease":true,"draft":false,"body":"n",
                  "html_url":"https://github.com/rsvr-apps/{name}/releases/tag/{TAG}",
-                 "assets":[{{"name":"{name}-{TAG}-windows-x64.zip","browser_download_url":"{base}"}},
-                          {{"name":"{name}-{TAG}-windows-x64.zip.sha256","browser_download_url":"{base}.sha256"}}]}}]"#
+                 "assets":[{assets}]}}]"#
             )
             .into_bytes())
         }
@@ -366,7 +459,13 @@ mod tests {
                 app_paths: vec![],
             }
         }
-        fn create_shortcut(&self, lnk: &Path, _t: &Path, _d: &str) -> Result<()> {
+        fn create_shortcut(
+            &self,
+            _app: &App,
+            lnk: &Path,
+            _t: &Path,
+            _icon: Option<&Path>,
+        ) -> Result<()> {
             std::fs::create_dir_all(lnk.parent().unwrap())?;
             std::fs::write(lnk, b"lnk")?;
             self.shortcuts.lock().unwrap().push(lnk.to_path_buf());
@@ -405,25 +504,39 @@ mod tests {
 
     impl Rig {
         fn new() -> Rig {
+            Rig::on(Platform::WINDOWS_X64)
+        }
+
+        /// A rig for `platform`: the apps that are built for it are on the
+        /// fake server.
+        fn on(platform: Platform) -> Rig {
             let tmp = tempfile::tempdir().unwrap();
             let r = tmp.path();
             let setup = r.join("setup-source.exe");
             std::fs::write(&setup, b"MZsetup").unwrap();
             let env = Env {
-                paths: Paths {
-                    programs_root: r.join("Local/Programs/rsvr-apps"),
-                    appdata: r.join("Roaming"),
-                    start_menu: r.join("StartMenu/rsvr-apps"),
-                    steam_config: Some(r.join("Steam/config")),
+                paths: match platform.os {
+                    Os::Windows => Paths {
+                        platform,
+                        programs_root: r.join("Local/Programs/rsvr-apps"),
+                        appdata: r.join("Roaming"),
+                        shortcut_dir: r.join("StartMenu/rsvr-apps"),
+                        steam_config: Some(r.join("Steam/config")),
+                    },
+                    Os::Linux => Paths::sandbox(r, platform),
                 },
                 sandbox: false,
                 setup_source: Some(setup),
             };
-            let net = FakeNet::new(&[
-                (OVERLAY, b"MZ-overlay"),
+            let on_server: Vec<(App, &[u8])> = [
+                (OVERLAY, &b"MZ-overlay"[..]),
                 (PLAYSPACE, b"MZ-playspace"),
                 (FACE_TRACKING, b"MZ-face"),
-            ]);
+            ]
+            .into_iter()
+            .filter(|(app, _)| app.supported_on(platform))
+            .collect();
+            let net = FakeNet::new(platform, &on_server);
             Rig {
                 _tmp: tmp,
                 env,
@@ -442,7 +555,8 @@ mod tests {
 
         fn install(&self, app: &App) -> Result<Installed> {
             let ctx = self.ctx();
-            let rel = fetch_latest(ctx.net, app, true)?.context("no release")?;
+            let rel =
+                fetch_latest(ctx.net, app, true, self.env.paths.platform)?.context("no release")?;
             install_app(&ctx, app, &rel, &mut |_, _| {})
         }
     }
@@ -499,6 +613,7 @@ mod tests {
         let t = std::fs::read_to_string(cfg.join("appconfig.json")).unwrap();
         for app in rsvr_core::ALL {
             assert!(steamvr::has_manifest_path(
+                Os::Windows,
                 &t,
                 &rig.env.paths.manifest(&app)
             ));
@@ -524,7 +639,9 @@ mod tests {
     fn only_rsvr_apps_urls_ever_reach_the_network() {
         let rig = Rig::new();
         let ctx = rig.ctx();
-        let mut rel = fetch_latest(ctx.net, &OVERLAY, true).unwrap().unwrap();
+        let mut rel = fetch_latest(ctx.net, &OVERLAY, true, Platform::WINDOWS_X64)
+            .unwrap()
+            .unwrap();
         rel.package = Package::Zip {
             url: "https://github.com/evil/RSOverlay/releases/download/v1/a.zip".into(),
             sha_url: "https://github.com/evil/RSOverlay/releases/download/v1/a.zip.sha256".into(),
@@ -539,7 +656,9 @@ mod tests {
             .iter()
             .all(|u| !u.contains("evil")));
         // And one app's release can't be installed as another app.
-        let other = fetch_latest(ctx.net, &PLAYSPACE, true).unwrap().unwrap();
+        let other = fetch_latest(ctx.net, &PLAYSPACE, true, Platform::WINDOWS_X64)
+            .unwrap()
+            .unwrap();
         assert!(install_app(&ctx, &OVERLAY, &other, &mut |_, _| {}).is_err());
         assert!(!rig.env.paths.app_dir(&OVERLAY).exists());
     }
@@ -610,7 +729,7 @@ mod tests {
         assert_eq!(scan(&rig.ctx()).apps[1].steamvr, SteamVrState::Registered);
 
         remove_app(&rig.ctx(), &PLAYSPACE, true).unwrap();
-        assert!(!p.start_menu.exists(), "empty Start menu folder removed");
+        assert!(!p.shortcut_dir.exists(), "empty Start menu folder removed");
         assert!(!PLAYSPACE.settings_dir(&p.appdata).exists());
     }
 
@@ -625,7 +744,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             p.manifest(&PLAYSPACE),
-            steamvr::manifest_json(&PLAYSPACE, &elsewhere, &dir, false),
+            steamvr::manifest_json(&PLAYSPACE, Platform::WINDOWS_X64, &elsewhere, &dir, false),
         )
         .unwrap();
         let s = scan(&rig.ctx());
@@ -636,6 +755,7 @@ mod tests {
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"MZ");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_running_app_is_not_replaced_or_removed() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -652,5 +772,137 @@ mod tests {
         let e = remove_app(&rig.ctx(), &OVERLAY, true).unwrap_err();
         assert!(e.downcast_ref::<install::InUse>().is_some());
         assert!(rig.sys.entries.lock().unwrap().contains_key("RSOverlay"));
+    }
+
+    // ── Linux (run here on any OS: the platform is a value) ────────────
+
+    #[test]
+    fn the_frame_is_offered_only_playspace_and_asks_github_only_for_it() {
+        let rig = Rig::on(Platform::LINUX_ARM64);
+        let ctx = rig.ctx();
+        let p = Platform::LINUX_ARM64;
+        // RSOverlay (Windows only) and RSFaceTracking (not on the Frame):
+        // not offered, and GitHub isn't even asked.
+        assert!(fetch_latest(ctx.net, &OVERLAY, true, p).unwrap().is_none());
+        assert!(fetch_latest(ctx.net, &FACE_TRACKING, true, p)
+            .unwrap()
+            .is_none());
+        assert!(rig.net.asked.lock().unwrap().is_empty());
+        let rel = fetch_latest(ctx.net, &PLAYSPACE, true, p).unwrap().unwrap();
+        assert!(
+            matches!(&rel.package, Package::Tar { url, .. } if url.ends_with("-linux-arm64.tar.gz"))
+        );
+        // And installing an app that isn't built for it is refused.
+        let other = fetch_latest(&rig.net, &PLAYSPACE, true, p)
+            .unwrap()
+            .unwrap();
+        let e = install_app(&ctx, &FACE_TRACKING, &other, &mut |_, _| {}).unwrap_err();
+        assert!(format!("{e:#}").contains("isn't available"), "{e:#}");
+        assert!(!rig.env.paths.app_dir(&FACE_TRACKING).exists());
+    }
+
+    #[test]
+    fn a_pc_gets_playspace_and_facetracking_but_not_overlay() {
+        let rig = Rig::on(Platform::LINUX_X64);
+        let ctx = rig.ctx();
+        let p = Platform::LINUX_X64;
+        assert!(fetch_latest(ctx.net, &OVERLAY, true, p).unwrap().is_none());
+        for app in [PLAYSPACE, FACE_TRACKING] {
+            let rel = fetch_latest(ctx.net, &app, true, p).unwrap().unwrap();
+            assert!(
+                matches!(&rel.package, Package::Tar { url, .. } if url.ends_with("-linux-x64.tar.gz"))
+            );
+        }
+    }
+
+    #[test]
+    fn linux_install_and_remove_end_to_end() {
+        let rig = Rig::on(Platform::LINUX_ARM64);
+        let p = &rig.env.paths;
+        // The applications folder is shared with other programs.
+        std::fs::create_dir_all(&p.shortcut_dir).unwrap();
+        std::fs::write(p.shortcut_dir.join("other.desktop"), "x").unwrap();
+
+        let r = rig.install(&PLAYSPACE).unwrap();
+        assert_eq!(r.tag, TAG);
+        assert!(matches!(r.steamvr, SteamVrOutcome::Registered(_)));
+        assert_eq!(
+            std::fs::read(p.app_exe(&PLAYSPACE)).unwrap(),
+            b"MZ-playspace"
+        );
+        assert!(p.app_exe(&PLAYSPACE).ends_with("RSPlayspace/rsplayspace"));
+        assert!(p.app_dir(&PLAYSPACE).join("LICENSE-MIT").is_file());
+        assert!(
+            p.app_dir(&PLAYSPACE).join("icon.png").is_file(),
+            "for the entry"
+        );
+        assert!(p.shortcut(&PLAYSPACE).is_file());
+        // The manifest has the Frame's key and the app is listed.
+        let m = std::fs::read_to_string(p.manifest(&PLAYSPACE)).unwrap();
+        assert!(m.contains("binary_path_linux_arm"));
+        assert!(!m.contains("binary_path_windows"));
+        let cfg = p.steam_config.clone().unwrap();
+        assert!(steamvr::vrappconfig_path(&cfg, &PLAYSPACE).is_file());
+        let s = scan(&rig.ctx());
+        assert!(s.apps[1].installed && s.apps[1].steamvr == SteamVrState::Registered);
+        // The version comes from what was recorded (the fake exe says nothing).
+        assert_eq!(s.apps[1].version, Version::parse(TAG));
+        // The setup program is kept next to the apps.
+        assert!(p.setup_exe().ends_with("rsvr-apps/rsvr-setup"));
+        assert!(p.setup_exe().is_file());
+
+        // SteamVR running: removal waits (its comm is `vrserver`).
+        rig.sys.names.lock().unwrap().push("vrserver".into());
+        assert!(scan(&rig.ctx()).steamvr_running);
+        assert!(remove_app(&rig.ctx(), &PLAYSPACE, false).is_err());
+        assert!(p.app_exe(&PLAYSPACE).is_file());
+        rig.sys.names.lock().unwrap().clear();
+
+        std::fs::write(
+            PLAYSPACE.settings_dir(&p.appdata).join("settings.toml"),
+            "x",
+        )
+        .unwrap();
+        remove_app(&rig.ctx(), &PLAYSPACE, false).unwrap();
+        assert!(!p.app_dir(&PLAYSPACE).exists());
+        assert!(!p.shortcut(&PLAYSPACE).exists());
+        assert!(!steamvr::vrappconfig_path(&cfg, &PLAYSPACE).exists());
+        assert!(!SteamVrConfig {
+            dir: cfg,
+            os: Os::Linux
+        }
+        .is_registered(&p.manifest(&PLAYSPACE)));
+        assert!(
+            PLAYSPACE
+                .settings_dir(&p.appdata)
+                .join("settings.toml")
+                .is_file(),
+            "settings stay"
+        );
+        // Other programs' desktop entries and the folder itself stay.
+        assert!(p.shortcut_dir.join("other.desktop").is_file());
+        remove_app(&rig.ctx(), &PLAYSPACE, true).unwrap();
+        assert!(!PLAYSPACE.settings_dir(&p.appdata).exists());
+        assert!(p.shortcut_dir.is_dir());
+    }
+
+    #[test]
+    fn linux_finds_a_running_copy_by_its_program_path() {
+        let rig = Rig::on(Platform::LINUX_X64);
+        let p = &rig.env.paths;
+        let elsewhere = rig._tmp.path().join("Downloads/rsplayspace");
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere, b"ELF").unwrap();
+        let dir = PLAYSPACE.steamvr_dir(&p.appdata);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            p.manifest(&PLAYSPACE),
+            steamvr::manifest_json(&PLAYSPACE, Platform::LINUX_X64, &elsewhere, &dir, false),
+        )
+        .unwrap();
+        let s = scan(&rig.ctx());
+        assert!(!s.apps[1].installed);
+        assert_eq!(s.apps[1].existing.len(), 1);
+        assert_eq!(s.apps[1].existing[0].exe, elsewhere);
     }
 }

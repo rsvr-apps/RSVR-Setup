@@ -14,7 +14,11 @@
 The workflow (`.github/workflows/release.yml`, repository
 `rsvr-apps/RSVR-Setup`) checks the tag against the Cargo version, runs tests
 and clippy, builds with `RSVR_VERSION` / `RSVR_COMMIT` stamped in, and
-publishes `RSVR-Setup-<tag>-windows-x64.exe` plus its `.sha256`.
+publishes `RSVR-Setup-<tag>-windows-x64.exe` plus its `.sha256`. Two Linux
+jobs then join the same release: `RSVR-Setup-<tag>-linux-x64` and
+`-linux-arm64` (the Steam Frame; built on GitHub's `ubuntu-24.04-arm`
+runner), each as a bare program (what the in-app update check downloads)
+and a `.tar.gz`, with `.sha256` files.
 
 ## Updates
 

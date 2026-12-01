@@ -4,7 +4,7 @@
 
 use crate::net::Net;
 use crate::ops::{self, Ctx, Env, Found, SteamVrState};
-use crate::win::System;
+use crate::sys::System;
 use rsvr_core::apps::App;
 use rsvr_core::install::SteamVrOutcome;
 use rsvr_core::release::Release;
@@ -16,6 +16,8 @@ pub enum Latest {
     Ready(Box<Release>),
     /// GitHub has nothing installable.
     None,
+    /// Not built for this system (a note says why); GitHub isn't asked.
+    Unavailable(&'static str),
     Failed(String),
 }
 
@@ -176,10 +178,14 @@ impl Model {
         }
         self.spawn("rsvr-refresh", move |m| {
             m.rescan();
+            let platform = m.env.paths.platform;
             for app in rsvr_core::ALL {
-                let latest = match ops::fetch_latest(m.net.as_ref(), &app, include_test) {
+                let latest = match ops::fetch_latest(m.net.as_ref(), &app, include_test, platform) {
                     Ok(Some(r)) => Latest::Ready(Box::new(r)),
-                    Ok(None) => Latest::None,
+                    Ok(None) => match app.unavailable_note(platform) {
+                        Some(note) => Latest::Unavailable(note),
+                        None => Latest::None,
+                    },
                     Err(e) => Latest::Failed(format!("{e:#}")),
                 };
                 lock(&m.shared).row_mut(&app).latest = latest;
