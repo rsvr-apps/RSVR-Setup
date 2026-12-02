@@ -1,45 +1,97 @@
-"""Render the RSVR Setup logo (docs/brand/rsvr-setup-logo.svg) with Pillow, 4x supersampled:
-   python tools/render-logo.py docs/brand/rsvr-setup-logo-1024.png crates/rsvr-app/assets/icon.png
-Keep it in step with the SVG (rounded rects and one arrow stroke only).
-Derived from the rsvr-apps org avatar (RSOverlay's tools/render-org-logo.py)."""
-import sys
+"""The RSVR Setup logo: a solid arrow dropping into the playspace ring, in
+the style of the rsvr-apps org logo and the apps' icons (SteamVR's own icon
+style; our own drawing). Writes every logo file from one set of
+measurements:
+
+    python tools/render-logo.py
+
+- docs/brand/rsvr-setup-logo.svg
+- docs/brand/rsvr-setup-logo-1024.png
+- crates/rsvr-app/assets/icon.png       (256 px window icon)
+
+Drawing order: the ring's back half (dimmed), a dark gap around the arrow,
+the arrow, then the ring's front half over it.
+"""
+import os
 from PIL import Image, ImageDraw
 
-S = 4
-N = 1024 * S
-BG, EDGE, ROSE = (0x0B, 0x0B, 0x0D), (0x2A, 0x2A, 0x2F), (0xE8, 0x8F, 0xA2)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PINK, BG, EDGE = "#E88FA2", "#0B0B0D", "#2A2A2F"
+DIM = 0.47
+
+# Everything in 0..1 of the tile.
+RING = (0.5, 0.68, 0.36, 0.12, 0.034)        # centre x, centre y, radius x, radius y, thickness
+ARROW = (0.5, 0.18, 0.70, 0.16, 0.36, 0.20)  # centre x, top, tip, shaft width, head width, head height
+GAP = 0.03                                  # dark gap around the arrow
 
 
-def mix(a, alpha):
-    return tuple(round(BG[i] * (1 - alpha) + a[i] * alpha) for i in range(3))
+def arrow_shapes(cx, top, tip, sw, hw, hh, g=0.0):
+    """(shaft rounded rect x0, y0, x1, y1, r), head triangle points. `g` grows it into its gap."""
+    shaft = (cx - sw / 2 - g, top - g, cx + sw / 2 + g, tip - hh + 0.01, sw * 0.25 + g)
+    head = [(cx - hw / 2 - g * 1.8, tip - hh - g * 0.6), (cx + hw / 2 + g * 1.8, tip - hh - g * 0.6), (cx, tip + g * 1.9)]
+    return shaft, head
 
 
-img = Image.new('RGBA', (N, N), (0, 0, 0, 0))
-d = ImageDraw.Draw(img)
-d.rounded_rectangle((8 * S, 8 * S, 1016 * S, 1016 * S), 232 * S, fill=BG)
-d.rounded_rectangle((8 * S, 8 * S, 1016 * S, 1016 * S), 232 * S, outline=EDGE, width=3 * S)
-# x, y, stroke opacity: three windows, cascading down and right
-for x, y, a in [(272, 130, 0.22), (362, 216, 0.5), (452, 302, 1.0)]:
-    w, h, r, sw = 300, 230, 48, 34
-    box = ((x - sw / 2) * S, (y - sw / 2) * S, (x + w + sw / 2) * S, (y + h + sw / 2) * S)
-    d.rounded_rectangle(box, (r + sw / 2) * S, fill=mix(ROSE, a))
-    inner = ((x + sw / 2) * S, (y + sw / 2) * S, (x + w - sw / 2) * S, (y + h - sw / 2) * S)
-    d.rounded_rectangle(inner, (r - sw / 2) * S, fill=BG)
+def rgba(h, a=1.0):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) + (round(255 * a),)
 
 
-def stroke(points, width=40):
-    pts = [(x * S, y * S) for x, y in points]
-    d.line(pts, fill=ROSE, width=width * S, joint='curve')
-    for x, y in (pts[0], pts[-1]):
-        r = width * S / 2
-        d.ellipse((x - r, y - r, x + r, y + r), fill=ROSE)
+def png(size):
+    S = 8
+    n = size * S
+    X = lambda v: v * n
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((X(8 / 1024), X(8 / 1024), X(1016 / 1024), X(1016 / 1024)), radius=X(232 / 1024), fill=rgba(BG), outline=rgba(EDGE), width=max(1, int(X(3 / 1024))))
+    cx, cy, rx, ry, t = RING
+    ring = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    r = ImageDraw.Draw(ring)
+    r.ellipse((X(cx - rx), X(cy - ry), X(cx + rx), X(cy + ry)), fill=rgba(PINK))
+    r.ellipse((X(cx - rx + t), X(cy - ry + t), X(cx + rx - t), X(cy + ry - t)), fill=(0, 0, 0, 0))
+    back = ring.copy()
+    back.putalpha(back.split()[3].point(lambda v: int(v * DIM)))
+    im.alpha_composite(back)
+    d = ImageDraw.Draw(im)
+    for g, col in ((GAP, rgba(BG)), (0.0, rgba(PINK))):
+        shaft, head = arrow_shapes(*ARROW, g=g)
+        d.rounded_rectangle([X(v) for v in shaft[:4]], radius=X(shaft[4]), fill=col)
+        d.polygon([(X(x), X(y)) for x, y in head], fill=col)
+    top = int(X(cy))
+    im.alpha_composite(ring.crop((0, top, n, n)), (0, top))
+    return im.resize((size, size), Image.LANCZOS)
 
 
-stroke([(512, 600), (512, 790)])
-stroke([(430, 710), (512, 792), (594, 710)])
-stroke([(362, 880), (662, 880)])
-img = img.resize((1024, 1024), Image.LANCZOS)
-img.save(sys.argv[1], optimize=True)
-if len(sys.argv) > 2:
-    img.resize((256, 256), Image.LANCZOS).save(sys.argv[2], optimize=True)
-print('ok')
+def svg():
+    k = 1024
+    f = lambda v: f"{v * k:.1f}"
+    cx, cy, rx, ry, t = RING
+    ring = (f'M{f(cx - rx)} {f(cy)}a{f(rx)} {f(ry)} 0 1 0 {f(2 * rx)} 0a{f(rx)} {f(ry)} 0 1 0 {f(-2 * rx)} 0Z'
+            f'M{f(cx - rx + t)} {f(cy)}a{f(rx - t)} {f(ry - t)} 0 1 0 {f(2 * (rx - t))} 0a{f(rx - t)} {f(ry - t)} 0 1 0 {f(-2 * (rx - t))} 0Z')
+
+    def arrow(g, fill):
+        shaft, head = arrow_shapes(*ARROW, g=g)
+        x0, y0, x1, y1, rad = shaft
+        pts = " ".join(f"{f(x)},{f(y)}" for x, y in head)
+        return [f'<rect x="{f(x0)}" y="{f(y0)}" width="{f(x1 - x0)}" height="{f(y1 - y0)}" rx="{f(rad)}" fill="{fill}"/>',
+                f'<polygon points="{pts}" fill="{fill}"/>']
+
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {k} {k}" width="{k}" height="{k}">',
+        f'<defs><clipPath id="front"><rect x="0" y="{f(cy)}" width="{k}" height="{f(1 - cy)}"/></clipPath></defs>',
+        f'<rect x="8" y="8" width="1008" height="1008" rx="232" fill="{BG}" stroke="{EDGE}" stroke-width="3"/>',
+        f'<path d="{ring}" fill="{PINK}" fill-opacity="{DIM}" fill-rule="evenodd"/>',
+        *arrow(GAP, BG), *arrow(0.0, PINK),
+        f'<path d="{ring}" fill="{PINK}" fill-rule="evenodd" clip-path="url(#front)"/>',
+        "</svg>",
+    ]
+    return "\n".join(out) + "\n"
+
+
+if __name__ == "__main__":
+    brand = os.path.join(ROOT, "docs", "brand")
+    with open(os.path.join(brand, "rsvr-setup-logo.svg"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(svg())
+    png(1024).save(os.path.join(brand, "rsvr-setup-logo-1024.png"), optimize=True)
+    png(256).save(os.path.join(ROOT, "crates", "rsvr-app", "assets", "icon.png"), optimize=True)
+    print("ok")
