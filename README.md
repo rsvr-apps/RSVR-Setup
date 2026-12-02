@@ -76,48 +76,20 @@ that folder, with a fake Steam and a separate registry key),
 
 ## Linux and Steam Frame
 
-RSVR Setup also runs on Linux: x86-64 desktop PCs and the Steam Frame
-(aarch64, SteamOS, SteamVR running on the headset). Download
-`RSVR-Setup-<tag>-linux-x64` or `-linux-arm64` from the
-[releases](https://github.com/rsvr-apps/RSVR-Setup/releases) (or the
-`.tar.gz`), `chmod +x` it and run it.
+Runs on a Linux PC and on the Steam Frame. Download `-linux-x64` (PC) or
+`-linux-arm64` (Frame) from the
+[releases](https://github.com/rsvr-apps/RSVR-Setup/releases), `chmod +x` it
+and run it. Without a screen (over SSH) use `./rsvr-setup --install all`,
+`--uninstall <App>` or `--version`.
 
-- **Window or command line.** With a display (desktop, or Desktop Mode /
-  gamescope on the Frame) `./rsvr-setup` opens the same window as on
-  Windows. Without one (an SSH session; Konsole works too) use the command
-  line: `./rsvr-setup --install all`, `--uninstall <App> --quiet
-  [--remove-settings]`, `--version`; `--sandbox <folder>` does it all inside
-  a folder for trying things out.
-- **Which apps.** Only the apps that have a build for your CPU are offered,
-  and the newest release that carries one. RSPlayspace: PC and Steam Frame.
-  RSFaceTracking: PC only (VRChat doesn't run on the headset, so it isn't
-  offered on the Frame). RSOverlay: PC and Steam Frame (Linux downloads
-  from v0.2.0-beta.15).
-- **Where things go** (`$XDG_DATA_HOME` / `$XDG_CONFIG_HOME` honoured):
-  - programs: `~/.local/share/rsvr-apps/<App>/` (the whole release tarball,
-    so libraries shipped next to the program stay), plus a copy of RSVR
-    Setup as `~/.local/share/rsvr-apps/rsvr-setup`;
-  - a desktop entry `~/.local/share/applications/rsvr-apps-<app>.desktop`
-    (harmless on the Frame);
-  - settings stay with the app in `~/.config/<App>/`, and so does its
-    SteamVR manifest (`steamvr/<app>.vrmanifest`, with `binary_path_linux`,
-    or `binary_path_linux_arm` on the Frame, the key SteamVR on ARM reads);
-    the log is `~/.config/RSVR-Setup/rsvr-setup.log`.
-- **SteamVR registration.** SteamVR's config folder is found through
-  `~/.config/openvr/openvrpaths.vrpath` (the first folder under `"config"`
-  that exists: `~/.config/openvr/config` on the Frame, Steam's `config` on a
-  PC). The manifest goes into its `appconfig.json` (`manifest_paths`) and
-  auto-launch into `vrappconfig/<app key>.vrappconfig`, as on Windows, and
-  only while SteamVR isn't running (no `vrserver` process). SteamVR keeps
-  registrations in memory and writes `appconfig.json` from there, so an app
-  listed from a second manifest path leaves a stale entry that breaks its
-  icon, bindings and auto-launch: installing, updating or registering takes
-  out any other `manifest_paths` entry for the same app key, so the app is
-  never listed twice. Removing an app does the same.
-- **Remove** deletes the program folder, the desktop entry and the SteamVR
-  entries, and keeps `~/.config/<App>` unless you ask for it to go too.
-- Downloads use HTTPS (rustls, bundled Mozilla roots) and are checked against
-  their SHA-256 file like on Windows; the same owner allow-list applies.
+- **Offers what's built for your system:** all three apps on a PC;
+  RSOverlay and RSPlayspace on the Frame (RSFaceTracking belongs on the PC
+  that runs VRChat).
+- **Installs** to `~/.local/share/rsvr-apps/`, adds menu entries on a PC and
+  registers the apps with SteamVR (while SteamVR isn't running). Settings
+  stay in `~/.config/<App>/`.
+- **Remove** takes an app out completely, keeping its settings unless you
+  ask for them to go too.
 
 ## Privacy: exactly what goes online
 
