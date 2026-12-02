@@ -91,7 +91,8 @@ RSVR Setup also runs on Linux: x86-64 desktop PCs and the Steam Frame
 - **Which apps.** Only the apps that have a build for your CPU are offered,
   and the newest release that carries one. RSPlayspace: PC and Steam Frame.
   RSFaceTracking: PC only (VRChat doesn't run on the headset, so it isn't
-  offered on the Frame). RSOverlay: Windows only for now.
+  offered on the Frame). RSOverlay: PC and Steam Frame, from its first
+  release with Linux downloads (until then: "No download available").
 - **Where things go** (`$XDG_DATA_HOME` / `$XDG_CONFIG_HOME` honoured):
   - programs: `~/.local/share/rsvr-apps/<App>/` (the whole release tarball,
     so libraries shipped next to the program stay), plus a copy of RSVR

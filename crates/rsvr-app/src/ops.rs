@@ -40,11 +40,17 @@ pub struct Ctx<'a> {
 /// `(what's happening, fraction done if known)`.
 pub type Progress<'a> = &'a mut dyn FnMut(&str, Option<f32>);
 
-/// The app's icon (also the one in its SteamVR manifest).
+/// The app's icon (also the one in its SteamVR manifest). On the Steam
+/// Frame (ARM Linux) the apps' own headset builds carry a Steam Frame
+/// badge, so the copies on the headset can be told apart from the PC's;
+/// use the same here.
 pub fn icon_png(app: &App) -> &'static [u8] {
-    match app.name {
-        "RSOverlay" => include_bytes!("../assets/rsoverlay.png"),
-        "RSPlayspace" => include_bytes!("../assets/rsplayspace.png"),
+    let headset = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+    match (app.name, headset) {
+        ("RSOverlay", false) => include_bytes!("../assets/rsoverlay.png"),
+        ("RSOverlay", true) => include_bytes!("../assets/rsoverlay-headset.png"),
+        ("RSPlayspace", false) => include_bytes!("../assets/rsplayspace.png"),
+        ("RSPlayspace", true) => include_bytes!("../assets/rsplayspace-headset.png"),
         _ => include_bytes!("../assets/rsfacetracking.png"),
     }
 }
@@ -777,21 +783,22 @@ mod tests {
     // ── Linux (run here on any OS: the platform is a value) ────────────
 
     #[test]
-    fn the_frame_is_offered_only_playspace_and_asks_github_only_for_it() {
+    fn the_frame_gets_overlay_and_playspace_and_never_asks_for_facetracking() {
         let rig = Rig::on(Platform::LINUX_ARM64);
         let ctx = rig.ctx();
         let p = Platform::LINUX_ARM64;
-        // RSOverlay (Windows only) and RSFaceTracking (not on the Frame):
-        // not offered, and GitHub isn't even asked.
-        assert!(fetch_latest(ctx.net, &OVERLAY, true, p).unwrap().is_none());
+        // RSFaceTracking (not on the Frame): not offered, and GitHub isn't
+        // even asked.
         assert!(fetch_latest(ctx.net, &FACE_TRACKING, true, p)
             .unwrap()
             .is_none());
         assert!(rig.net.asked.lock().unwrap().is_empty());
-        let rel = fetch_latest(ctx.net, &PLAYSPACE, true, p).unwrap().unwrap();
-        assert!(
-            matches!(&rel.package, Package::Tar { url, .. } if url.ends_with("-linux-arm64.tar.gz"))
-        );
+        for app in [OVERLAY, PLAYSPACE] {
+            let rel = fetch_latest(ctx.net, &app, true, p).unwrap().unwrap();
+            assert!(
+                matches!(&rel.package, Package::Tar { url, .. } if url.ends_with("-linux-arm64.tar.gz"))
+            );
+        }
         // And installing an app that isn't built for it is refused.
         let other = fetch_latest(&rig.net, &PLAYSPACE, true, p)
             .unwrap()
@@ -802,12 +809,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_gets_playspace_and_facetracking_but_not_overlay() {
+    fn a_linux_pc_gets_all_three() {
         let rig = Rig::on(Platform::LINUX_X64);
         let ctx = rig.ctx();
         let p = Platform::LINUX_X64;
-        assert!(fetch_latest(ctx.net, &OVERLAY, true, p).unwrap().is_none());
-        for app in [PLAYSPACE, FACE_TRACKING] {
+        for app in [OVERLAY, PLAYSPACE, FACE_TRACKING] {
             let rel = fetch_latest(ctx.net, &app, true, p).unwrap().unwrap();
             assert!(
                 matches!(&rel.package, Package::Tar { url, .. } if url.ends_with("-linux-x64.tar.gz"))

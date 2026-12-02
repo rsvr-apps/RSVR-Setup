@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(a["arguments"], "--vr");
         assert_eq!(a["is_dashboard_overlay"], true);
         assert_eq!(a["binary_path_windows"], exe.to_string_lossy().as_ref());
-        assert!(a.get("image_path").is_none(), "RSOverlay's has no image");
+        assert!(a["image_path"].as_str().unwrap().ends_with("icon.png"));
         assert!(a["action_manifest_path"]
             .as_str()
             .unwrap()

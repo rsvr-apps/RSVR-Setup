@@ -295,13 +295,11 @@ mod tests {
         };
         assert_eq!(
             names(Platform::LINUX_X64),
-            ["RSPlayspace", "RSFaceTracking"]
+            ["RSOverlay", "RSPlayspace", "RSFaceTracking"]
         );
-        // The Steam Frame: no RSOverlay, no RSFaceTracking.
-        assert_eq!(names(Platform::LINUX_ARM64), ["RSPlayspace"]);
+        // The Steam Frame: no RSFaceTracking (it belongs on the PC).
+        assert_eq!(names(Platform::LINUX_ARM64), ["RSOverlay", "RSPlayspace"]);
         // Asking for one by name says why not.
-        let e = pick_apps("RSOverlay", Platform::LINUX_X64).unwrap_err();
-        assert!(format!("{e}").contains("Windows only for now"), "{e}");
         let e = pick_apps("RSPlayspace,RSFaceTracking", Platform::LINUX_ARM64).unwrap_err();
         assert!(format!("{e}").contains("Steam Frame"), "{e}");
         assert_eq!(

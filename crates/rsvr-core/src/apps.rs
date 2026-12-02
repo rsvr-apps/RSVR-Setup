@@ -124,7 +124,7 @@ pub struct App {
     /// The manifest's description string.
     pub manifest_description: &'static str,
     /// Whether the manifest carries `image_path` (`icon.png` next to the
-    /// manifest). RSOverlay's doesn't.
+    /// manifest).
     pub manifest_icon: bool,
     /// Whether the manifest carries `action_manifest_path` (`actions.json`
     /// next to it, which the app writes itself at its first start).
@@ -136,14 +136,16 @@ pub const OVERLAY: App = App {
     tagline: "Desktop, window and widget overlays for SteamVR",
     exe: "rsoverlay.exe",
     bin: "rsoverlay",
-    // No Linux build yet.
-    linux_x64: false,
-    linux_arm64: false,
+    // Linux x64 and the Steam Frame (arm64) since v0.2.0-beta.15; older
+    // releases have no Linux download, so it shows "No download
+    // available" until one does.
+    linux_x64: true,
+    linux_arm64: true,
     app_key: "rsoverlay.overlay",
     manifest_file: "rsoverlay.vrmanifest",
     vr_args: "--vr",
     manifest_description: "Open-source desktop, window and widget overlay for SteamVR",
-    manifest_icon: false,
+    manifest_icon: true,
     manifest_actions: true,
 };
 
@@ -281,13 +283,10 @@ mod tests {
         for a in ALL {
             assert!(a.supported_on(Platform::WINDOWS_X64));
         }
-        // RSOverlay has no Linux build yet.
-        assert!(!OVERLAY.supported_on(Platform::LINUX_X64));
-        assert!(!OVERLAY.supported_on(Platform::LINUX_ARM64));
-        assert_eq!(
-            OVERLAY.unavailable_note(Platform::LINUX_X64),
-            Some("Windows only for now")
-        );
+        // RSOverlay: PC and Steam Frame.
+        assert!(OVERLAY.supported_on(Platform::LINUX_X64));
+        assert!(OVERLAY.supported_on(Platform::LINUX_ARM64));
+        assert_eq!(OVERLAY.unavailable_note(Platform::LINUX_X64), None);
         // RSPlayspace: PC and Steam Frame.
         assert!(PLAYSPACE.supported_on(Platform::LINUX_X64));
         assert!(PLAYSPACE.supported_on(Platform::LINUX_ARM64));
