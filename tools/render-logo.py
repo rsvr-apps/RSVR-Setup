@@ -8,6 +8,7 @@ measurements:
 - docs/brand/rsvr-setup-logo.svg
 - docs/brand/rsvr-setup-logo-1024.png
 - crates/rsvr-app/assets/icon.png       (256 px window icon)
+- crates/rsvr-app/icons/brand.svg       white mark, no tile (title bar; tinted at runtime)
 
 Drawing order: the ring's back half (dimmed), a dark gap around the arrow,
 the arrow, then the ring's front half over it.
@@ -62,7 +63,9 @@ def png(size):
     return im.resize((size, size), Image.LANCZOS)
 
 
-def svg():
+def svg(tile=True, color=PINK):
+    """The tile logo, or (tile=False) the bare mark in `color`: there the
+    arrow's gap is cut out of the ring with a mask instead of painted."""
     k = 1024
     f = lambda v: f"{v * k:.1f}"
     cx, cy, rx, ry, t = RING
@@ -76,15 +79,33 @@ def svg():
         return [f'<rect x="{f(x0)}" y="{f(y0)}" width="{f(x1 - x0)}" height="{f(y1 - y0)}" rx="{f(rad)}" fill="{fill}"/>',
                 f'<polygon points="{pts}" fill="{fill}"/>']
 
-    out = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {k} {k}" width="{k}" height="{k}">',
-        f'<defs><clipPath id="front"><rect x="0" y="{f(cy)}" width="{k}" height="{f(1 - cy)}"/></clipPath></defs>',
-        f'<rect x="8" y="8" width="1008" height="1008" rx="232" fill="{BG}" stroke="{EDGE}" stroke-width="3"/>',
-        f'<path d="{ring}" fill="{PINK}" fill-opacity="{DIM}" fill-rule="evenodd"/>',
-        *arrow(GAP, BG), *arrow(0.0, PINK),
-        f'<path d="{ring}" fill="{PINK}" fill-rule="evenodd" clip-path="url(#front)"/>',
-        "</svg>",
-    ]
+    if tile:
+        out = [
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {k} {k}" width="{k}" height="{k}">',
+            f'<defs><clipPath id="front"><rect x="0" y="{f(cy)}" width="{k}" height="{f(1 - cy)}"/></clipPath></defs>',
+            f'<rect x="8" y="8" width="1008" height="1008" rx="232" fill="{BG}" stroke="{EDGE}" stroke-width="3"/>',
+            f'<path d="{ring}" fill="{color}" fill-opacity="{DIM}" fill-rule="evenodd"/>',
+            *arrow(GAP, BG), *arrow(0.0, color),
+            f'<path d="{ring}" fill="{color}" fill-rule="evenodd" clip-path="url(#front)"/>',
+            "</svg>",
+        ]
+    else:
+        # Square crop around the mark. Masks and clips in user space with
+        # full-size rects, so the crop doesn't clip them.
+        lo, size = 0.12, 0.76
+        out = [
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="{f(lo)} {f(lo - 0.04)} {f(size)} {f(size)}">',
+            "<defs>",
+            f'<clipPath id="front" clipPathUnits="userSpaceOnUse"><rect x="0" y="{f(cy)}" width="{k}" height="{f(1 - cy)}"/></clipPath>',
+            f'<mask id="gap" maskUnits="userSpaceOnUse" x="0" y="0" width="{k}" height="{k}"><rect x="0" y="0" width="{k}" height="{k}" fill="#fff"/>',
+            *arrow(GAP, "#000"),
+            "</mask>",
+            "</defs>",
+            f'<path d="{ring}" fill="{color}" fill-opacity="{DIM}" fill-rule="evenodd" mask="url(#gap)"/>',
+            *arrow(0.0, color),
+            f'<path d="{ring}" fill="{color}" fill-rule="evenodd" clip-path="url(#front)"/>',
+            "</svg>",
+        ]
     return "\n".join(out) + "\n"
 
 
@@ -94,4 +115,6 @@ if __name__ == "__main__":
         fh.write(svg())
     png(1024).save(os.path.join(brand, "rsvr-setup-logo-1024.png"), optimize=True)
     png(256).save(os.path.join(ROOT, "crates", "rsvr-app", "assets", "icon.png"), optimize=True)
+    with open(os.path.join(ROOT, "crates", "rsvr-app", "icons", "brand.svg"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(svg(tile=False, color="#FFFFFF"))
     print("ok")

@@ -1,9 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 1024 1024">
-  <g fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="272" y="130" width="300" height="230" rx="48" stroke-opacity="0.3"/>
-    <rect x="362" y="216" width="300" height="230" rx="48" stroke-opacity="0.6"/>
-    <rect x="452" y="302" width="300" height="230" rx="48"/>
-    <path d="M512 600V790M430 710L512 792L594 710"/>
-    <path d="M362 880H662"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="122.9 81.9 778.2 778.2">
+<defs>
+<clipPath id="front" clipPathUnits="userSpaceOnUse"><rect x="0" y="696.3" width="1024" height="327.7"/></clipPath>
+<mask id="gap" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect x="0" y="0" width="1024" height="1024" fill="#fff"/>
+<rect x="399.4" y="153.6" width="225.3" height="368.6" rx="71.7" fill="#000"/>
+<polygon points="272.4,493.6 751.6,493.6 512.0,775.2" fill="#000"/>
+</mask>
+</defs>
+<path d="M143.4 696.3a368.6 122.9 0 1 0 737.3 0a368.6 122.9 0 1 0 -737.3 0ZM178.2 696.3a333.8 88.1 0 1 0 667.6 0a333.8 88.1 0 1 0 -667.6 0Z" fill="#FFFFFF" fill-opacity="0.47" fill-rule="evenodd" mask="url(#gap)"/>
+<rect x="430.1" y="184.3" width="163.8" height="337.9" rx="41.0" fill="#FFFFFF"/>
+<polygon points="327.7,512.0 696.3,512.0 512.0,716.8" fill="#FFFFFF"/>
+<path d="M143.4 696.3a368.6 122.9 0 1 0 737.3 0a368.6 122.9 0 1 0 -737.3 0ZM178.2 696.3a333.8 88.1 0 1 0 667.6 0a333.8 88.1 0 1 0 -667.6 0Z" fill="#FFFFFF" fill-rule="evenodd" clip-path="url(#front)"/>
 </svg>
