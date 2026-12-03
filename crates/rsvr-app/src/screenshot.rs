@@ -56,9 +56,9 @@ fn demo() -> Shared {
     let mut s = Shared::new();
     s.scanned = true;
     s.rows = vec![
-        row(OVERLAY, Some("0.2.0-beta.14"), "v0.2.0-beta.15"),
-        row(PLAYSPACE, Some("0.1.0-beta.8"), "v0.1.0-beta.8"),
-        row(FACE_TRACKING, None, "v0.1.0-beta.7"),
+        row(OVERLAY, Some("0.2.0-beta.15"), "v0.2.0-beta.16"),
+        row(PLAYSPACE, Some("0.1.0-beta.9"), "v0.1.0-beta.9"),
+        row(FACE_TRACKING, None, "v0.1.0-beta.8"),
     ];
     s
 }
@@ -66,9 +66,9 @@ fn demo() -> Shared {
 fn fresh() -> Shared {
     let mut s = demo();
     s.rows = vec![
-        row(OVERLAY, None, "v0.2.0-beta.15"),
-        row(PLAYSPACE, None, "v0.1.0-beta.8"),
-        row(FACE_TRACKING, None, "v0.1.0-beta.7"),
+        row(OVERLAY, None, "v0.2.0-beta.16"),
+        row(PLAYSPACE, None, "v0.1.0-beta.9"),
+        row(FACE_TRACKING, None, "v0.1.0-beta.8"),
     ];
     s
 }
@@ -76,7 +76,7 @@ fn fresh() -> Shared {
 fn working() -> Shared {
     let mut s = fresh();
     s.busy = true;
-    s.rows[0].status = Status::Done("v0.2.0-beta.15 installed, added to SteamVR".into());
+    s.rows[0].status = Status::Done("v0.2.0-beta.16 installed, added to SteamVR".into());
     s.rows[1].status = Status::Working("Downloading".into(), Some(0.42));
     s.rows[2].status = Status::Waiting;
     s
