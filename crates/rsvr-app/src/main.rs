@@ -25,6 +25,7 @@ mod net;
 mod ops;
 mod screenshot;
 mod sys;
+mod sysfonts;
 mod theme;
 mod ui;
 mod update;

@@ -74,6 +74,15 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(egui::FontFamily::Name("medium".into()), chain);
+    // Last: the system's fonts for other scripts.
+    for f in crate::sysfonts::fallbacks() {
+        let mut data = egui::FontData::from_static(f.bytes);
+        data.index = f.index;
+        fonts.font_data.insert(f.name.clone(), data);
+        for family in fonts.families.values_mut() {
+            family.push(f.name.clone());
+        }
+    }
     ctx.set_fonts(fonts);
 }
 
