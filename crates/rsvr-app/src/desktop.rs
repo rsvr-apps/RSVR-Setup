@@ -124,6 +124,14 @@ impl Win {
             .with_title(title)
             .with_window_icon(window_icon())
             .with_min_inner_size(LogicalSize::new(MIN.0, MIN.1));
+        // Windows: the window icon is only the small one (title bar); the
+        // taskbar wants the big one, else it showed a blank app icon
+        // (owner). The exe has no icon resource to fall back on.
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowBuilderExtWindows;
+            builder = builder.with_taskbar_icon(window_icon());
+        }
         match work_area(elwt) {
             Some(work) => {
                 let ((w, h), (x, y)) = fit_in(WANT, work);
