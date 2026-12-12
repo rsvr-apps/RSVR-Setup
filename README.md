@@ -7,7 +7,13 @@
 
 Free · Windows · SteamVR · MIT OR Apache-2.0
 
-**[Download](https://github.com/rsvr-apps/RSVR-Setup/releases)** · [Website](https://rsvr-apps.github.io/rsvr-setup/)
+<p align="center">
+<a href="https://github.com/rsvr-apps/RSVR-Setup/releases/download/v0.1.0-beta.7/RSVR-Setup-v0.1.0-beta.7-windows-x64.exe"><img src="https://img.shields.io/badge/Download-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
+&nbsp;
+<a href="https://github.com/rsvr-apps/RSVR-Setup/releases/download/v0.1.0-beta.7/RSVR-Setup-v0.1.0-beta.7-linux-x64.tar.gz"><img src="https://img.shields.io/badge/Download-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Download for Linux"></a>
+</p>
+
+[All downloads](https://github.com/rsvr-apps/RSVR-Setup/releases) · [Website](https://rsvr-apps.github.io/rsvr-setup/)
 
 > Beta. Reports welcome: [issues](https://github.com/rsvr-apps/RSVR-Setup/issues).
 
